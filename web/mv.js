@@ -16,6 +16,7 @@ import { mountBoard, mvBoardModel, abBoardModel } from "./mvboard.js";
 import { appConfirm, appPrompt } from "./dialog.js";
 import { runWords } from "./runwords.js";
 import { mountPicDrop } from "./picdrop.js";
+import { mountProductionAssistant } from "./production-assistant.js";
 
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) =>
@@ -291,16 +292,22 @@ async function loadList() {
   $("wfDelete").hidden = !wf.list.length;
 }
 
+let projectReadEpoch = 0;
 async function loadProject() {
-  if (!wf.slug) { wf.doc = null; paint(); return; }
+  wfCloseShotAssistant();
+  const epoch = ++projectReadEpoch, slug = wf.slug;
+  const current = () => epoch === projectReadEpoch && wf.slug === slug;
+  if (!slug) { wf.doc = null; paint(); return; }
   try {
-    const d = await (await fetch(`/api/mv/project/${encodeURIComponent(wf.slug)}`)).json();
+    const d = await (await fetch(`/api/mv/project/${encodeURIComponent(slug)}`)).json();
+    if (!current()) return;
     if (d.error) throw new Error(d.error);
     wf.doc = d.project; wf.stage = d.stage; wf.coverage = d.coverage || [];
     /* What this PC gives the project (server/mv/routes.js cardFit): the sizes,
      * the default longest scene, the step labels, where hybrid sends a scene. */
     wf.cardFit = d.cardFit || null;
   } catch {
+    if (!current()) return;
     wf.doc = null;
   }
   /* THE LINT COMES WITH THE PROJECT, because its findings belong on the cards
@@ -309,7 +316,11 @@ async function loadProject() {
    * it must never cost you the project view, so it degrades to no findings. */
   wf.lint = [];
   if (wf.doc && wf.doc.kind !== "audiobook") {
-    try { wf.lint = (await api({ action: "lint", slug: wf.slug })).issues || []; }
+    try {
+      const { issues } = await api({ action: "lint", slug });
+      if (!current()) return;
+      wf.lint = issues || [];
+    }
     catch { /* the page is still correct without it */ }
   }
   /* THE PLAN COMES WITH THE PROJECT for the same reason the lint does: it
@@ -317,8 +328,8 @@ async function loadProject() {
    * run that is walking must be visible the moment you land on the tab. It is
    * one cheap POST, and a failure to read it costs the plan card a sentence
    * rather than costing you the project. */
-  await loadPlan();
-  paint();
+  if (current()) await loadPlan(current);
+  if (current()) paint();
 }
 
 const stagesFor = () => (wf.doc?.kind === "audiobook" ? AB_STAGES : STAGES);
@@ -359,6 +370,7 @@ function paintRail() {
 
 let packDrops = [];
 function paint() {
+  wfCloseShotAssistant();
   for (const drop of packDrops) drop.destroy();
   packDrops = [];
   /* The poll holds a handle to a card that is about to be replaced. Clearing it
@@ -1026,7 +1038,7 @@ function renderClips() {
       sent (editable, and what you edit is what renders), which reference sheets resolved
       and which names reached the render as nothing, and every take with the prompt and
       references that made it. Re-rendering from there keeps every earlier take.</p></details>
-    <div id="wfShotEdit"></div>
+    <div id="wfShotEdit" data-project="${esc(d.slug)}"></div>
     ${/* ⚠ WHERE A NIGHT IS DECIDED. One clip is a decision worth one clip's GPU
         * and its undo is not picking the take — press Generate and watch. A SET
         * of clips is a decision worth about ten hours, and until this existed it
@@ -2313,12 +2325,24 @@ const SOURCE_WHY = {
   argument: "supplied for one render",
 };
 
+let shotInspectorEpoch = 0, shotAssistant = null;
+export function wfCloseShotAssistant() {
+  shotInspectorEpoch++;
+  shotAssistant?.destroy();
+  shotAssistant = null;
+}
+
 async function openShotInspector(segmentId, { focus = null } = {}) {
   const host = $("wfShotEdit");
+  if (!host || host.dataset.project !== wf.slug) return;
+  wfCloseShotAssistant();
+  const epoch = shotInspectorEpoch, slug = wf.slug;
+  const current = () => epoch === shotInspectorEpoch && wf.slug === slug && host.isConnected && !$("workflow").hidden;
   host.innerHTML = `<div class="wfcard shotedit"><p class="hint">Reading the shot…</p></div>`;
   let r;
-  try { r = await api({ action: "shot", slug: wf.slug, segmentId }); }
+  try { r = await api({ action: "shot", slug, segmentId }); }
   catch (err) {
+    if (!current()) return;
     /* explain() answers in paragraphs when it has something to add, so this
      * renders them as paragraphs. A restart instruction run together with the
      * refusal on one line is an instruction people skim past. */
@@ -2326,12 +2350,23 @@ async function openShotInspector(segmentId, { focus = null } = {}) {
       .map((para) => `<p class="hint bad">${esc(para)}</p>`).join("")}</div>`;
     return;
   }
+  if (!current()) return;
 
   /* One record, replaced in place, so every handler below closes over the same
    * object rather than a snapshot that goes stale after the first save. */
   const sh = { ...r.shot };
   const replace = (next) => { for (const k of Object.keys(sh)) delete sh[k]; Object.assign(sh, next); };
   let openTake = null;   // whose evidence is expanded, by file
+  const assistant = mountProductionAssistant({ slug, segment: segmentId, shot: sh, projectTitle: wf.doc?.title,
+    isCurrent: current, refreshShot: async () => {
+      const readback = await api({ action: "shot", slug, segmentId });
+      if (!current()) return;
+      replace(readback.shot);
+      r = readback;
+      assistant.update(sh);
+      paint();
+    } });
+  shotAssistant = assistant;
 
   const paint = () => {
     const d = sh.drift || {};
@@ -2441,6 +2476,7 @@ async function openShotInspector(segmentId, { focus = null } = {}) {
     host.innerHTML = `<div class="wfcard shotedit">
       <h4>Scene ${sh.scene} · ${fmt(sh.startSec)}–${fmt(sh.endSec)}${sh.blocked ? ` · ${esc(sh.blocked)}` : ""}</h4>
       <p class="hint">${esc(sh.line || "instrumental")}</p>
+      <div data-shot-assistant-host></div>
       ${driftLine}
 
       <div class="shotfacts">
@@ -2528,7 +2564,8 @@ async function openShotInspector(segmentId, { focus = null } = {}) {
     </div>`;
 
     /* ── wiring ─────────────────────────────────────────────────────────── */
-    $("shClose").onclick = () => { host.innerHTML = ""; };
+    host.querySelector("[data-shot-assistant-host]").replaceWith(assistant.element);
+    $("shClose").onclick = () => { wfCloseShotAssistant(); host.innerHTML = ""; };
 
     if ($("shWhy")) $("shWhy").onclick = () => {
       openTake = openTake ? null
@@ -2550,7 +2587,7 @@ async function openShotInspector(segmentId, { focus = null } = {}) {
                                    * characters and refuse, which the catch
                                    * still turns into the restart sentence. */
                                   { kind: "clip", id: null }));
-        openShotInspector(segmentId);
+        if (wf.slug === slug && !$("workflow").hidden) openShotInspector(segmentId);
       };
     }
 
@@ -2571,7 +2608,8 @@ async function openShotInspector(segmentId, { focus = null } = {}) {
       try {
         const r2 = await api({ action: "set_shot", slug: wf.slug, segmentId,
                                prompt, refs, prominence, refRoles });
-        replace(r2.shot); paint();
+        if (!current()) return;
+        replace(r2.shot); assistant.update(sh, true); paint();
       } catch (err) { alert(explain(err)); }
       finally { el.classList.remove("wfbusy"); }
     };
@@ -2609,7 +2647,7 @@ async function openShotInspector(segmentId, { focus = null } = {}) {
       if (src === "built") body.prompt = sh.computedPrompt;
       if (src === "edited") body.prompt = sh.promptOverride || sh.computedPrompt;
       await busy(() => postRegenClip(body));
-      openShotInspector(segmentId, { focus });
+      if (wf.slug === slug && !$("workflow").hidden) openShotInspector(segmentId, { focus });
     };
 
     /* Opened FROM the clips table, the panel scrolls to the control that was
@@ -3215,7 +3253,7 @@ const PLAN_FIELDS = {
 
 /* ───────────────────────────────────────────────────── reading the plan */
 
-async function loadPlan() {
+async function loadPlan(current = () => true) {
   pl.err = null;
   /* ⚠ THE CARD'S STATE BELONGS TO ONE PROJECT. `planId` is the sharp one: read
    * an archived plan, switch projects, and the next read asks the new project
@@ -3231,6 +3269,7 @@ async function loadPlan() {
   if (!wf.doc || wf.doc.kind === "audiobook") { pl.view = null; pl.index = []; return; }
   try {
     const r = await postPlanRead({ planId: pl.planId });
+    if (!current()) return;
     pl.view = r.plan || null;
     pl.index = r.plans || [];
     /* `running` is the RUNNER's answer — is there a walk in flight for this
@@ -3245,6 +3284,7 @@ async function loadPlan() {
      * restart instruction — which is the only thing that fixes it, and which a
      * reader who does not know that web/ and server/ reload on different clocks
      * would otherwise file as a bug against the card. */
+    if (!current()) return;
     pl.view = null; pl.index = [];
     pl.err = explain(err);
   }

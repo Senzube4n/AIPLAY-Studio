@@ -3584,6 +3584,20 @@ details.adv[open] summary::before { content: "▾"; }
    nicer-looking version of the failure it exists to catch. */
 .shotedit{margin-top:.6rem;border:1px solid var(--line,#2a2a2a);border-radius:6px}
 .shotedit .wprompt.tall{min-height:150px;font-family:var(--mono);line-height:1.5}
+.shot-assistant { margin: 10px 0; border: 1px solid var(--edge); border-radius: 6px; background: var(--raise); }
+.shot-assistant > summary { cursor: pointer; padding: 9px 12px; font-weight: 600; }
+.shot-assistant .pa-body { display: grid; gap: 8px; padding: 0 12px 12px; min-width: 0; }
+.shot-assistant .pa-tools { display: flex; gap: 8px 12px; align-items: end; flex-wrap: wrap; }
+.shot-assistant .pa-tools label { display: grid; gap: 3px; font-size: 12px; }
+.shot-assistant .pa-body p, .shot-assistant .pa-body ul { margin: 3px 0; }
+.shot-assistant .chip { justify-self: start; white-space: normal; }
+.shot-assistant textarea { width: 100%; box-sizing: border-box; }
+.shot-assistant .pa-answer p, .shot-assistant .pa-proposal dd,
+.shot-assistant .pa-proposal p { white-space: pre-wrap; overflow-wrap: anywhere; }
+.shot-assistant .pa-proposal { padding: 9px 12px; border-left: 2px solid var(--accent); background: var(--panel); }
+.shot-assistant .pa-proposal dl { display: grid; grid-template-columns: auto minmax(0,1fr); gap: 4px 10px; margin: 5px 0 9px; }
+.shot-assistant .pa-proposal dt { color: var(--dim); }
+.shot-assistant .pa-proposal dd { margin: 0; }
 .shotfacts{display:flex;flex-wrap:wrap;gap:.25rem .9rem;font-size:.72rem;
   margin:.3rem 0 .5rem;padding:.35rem .5rem;border-radius:4px;
   background:rgba(255,255,255,.03)}

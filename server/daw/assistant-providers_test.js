@@ -70,7 +70,7 @@ function rig(provider = 'codex', options = {}) {
     r.spawns.push({ args, opts });
     if (args.includes('--help')) {
       const child = new Child(() => {}, c => { queueMicrotask(() => {
-        c.stdout.write(options.oldCli ? '--print' : '--strict-config --listen --output-format --verbose --include-partial-messages --mcp-config --strict-mcp-config --tools --allowedTools --resume --settings --safe-mode --disable-slash-commands --system-prompt --disallowedTools'); c.finish();
+        c.stdout.write(options.oldCli ? '--print' : '--strict-config --listen --input-format --output-format --verbose --include-partial-messages --mcp-config --strict-mcp-config --tools --allowedTools --resume --settings --safe-mode --disable-slash-commands --system-prompt --disallowedTools'); c.finish();
       }); });
       return child;
     }
@@ -144,7 +144,7 @@ function rig(provider = 'codex', options = {}) {
     r.runChild = child; return child;
   };
   r.client = createAssistantClient({ provider, executable, cwd, ...(options.textOnly ? { textOnly: true } : { mcp }),
-    onEvent: e => r.events.push(e), spawnFn });
+    production: options.production, onEvent: e => r.events.push(e), spawnFn });
   r.run = extra => r.client.run({ text: 'Read my open project', onSessionId: async id => { r.persisted.push(id); }, ...extra });
   return r;
 }
@@ -164,6 +164,33 @@ test('Studio Chat streams from both signed-in providers with an empty tool inven
       assert.ok(args.includes('--safe-mode'));
       assert.equal(r.spawns.at(-1).opts.env.CLAUDE_CODE_DISABLE_AUTO_MEMORY, '1');
       assert.equal(r.events.find(e => e.id === 'answer2').text, 'Your DAW project is ready.\n\nSecond paragraph.');
+    }
+  }
+});
+
+test('Production sends only bounded stills and text to a fresh tool-free provider turn', async t => {
+  const images = [{ mimeType: 'image/jpeg', data: '/9j/2Q==' }];
+  for (const provider of ['codex', 'claude']) {
+    const r = rig(provider, { production: true, textOnly: true });
+    t.after(() => r.client.close());
+    await assert.rejects(r.run({ images: [{ mimeType: 'image/png', data: '/9j/2Q==' }] }), /JPEG stills/);
+    await r.run({ images });
+    assert.ok(!r.events.some(e => e.type === 'tool'));
+    if (provider === 'codex') {
+      assert.equal(r.requests.find(m => m.method === 'thread/start').params.ephemeral, true);
+      assert.deepEqual(r.requests.find(m => m.method === 'turn/start').params.input, [
+        { type: 'text', text: 'Read my open project' },
+        { type: 'image', url: 'data:image/jpeg;base64,/9j/2Q==' },
+      ]);
+    } else {
+      const { args } = r.spawns.at(-1);
+      assert.equal(args[args.indexOf('--input-format') + 1], 'stream-json');
+      assert.ok(args.includes('--no-session-persistence'));
+      assert.deepEqual(JSON.parse(r.prompt).message.content, [
+        { type: 'text', text: 'Read my open project' },
+        { type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: '/9j/2Q==' } },
+      ]);
+      assert.ok(!args.some(arg => arg.includes(images[0].data)));
     }
   }
 });

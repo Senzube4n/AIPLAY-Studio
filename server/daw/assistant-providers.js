@@ -19,6 +19,7 @@ const CODEX_DISABLED = ['shell_tool', 'unified_exec', 'multi_agent', 'apps', 'ho
 const CHAT_CODEX_CONFIG = { 'features.memories': false, project_doc_max_bytes: 0 };
 const CHAT_CLAUDE_FLAGS = ['--safe-mode', '--disable-slash-commands', '--system-prompt', '--disallowedTools'];
 const CHAT_INSTRUCTIONS = 'You are a text assistant in AIPLAY Studio Chat. Reply in text using only the conversation.';
+const PRODUCTION_INSTRUCTIONS = 'You are the selected-shot assistant in AIPLAY Studio Production. Use only the supplied shot data and optional stills. Return the requested JSON. You can describe a proposal for human approval. You cannot edit or render anything yourself.';
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 const deferred = () => {
   let resolve, reject;
@@ -168,14 +169,16 @@ function codexConfig(mcp) {
       default_tools_approval_mode: 'approve' } } : {} }; // The facade still owns render/delete approval.
 }
 
-export function createAssistantClient({ provider, executable, cwd, mcp, textOnly = false, onEvent = () => {}, spawnFn = spawn }) {
+export function createAssistantClient({ provider, executable, cwd, mcp, textOnly = false, production = false,
+  onEvent = () => {}, spawnFn = spawn }) {
   if (!['codex', 'claude'].includes(provider)) throw failure('Choose Codex or Claude Code.');
   const exe = descriptor(executable);
-  if (!path.isAbsolute(cwd || '') || (textOnly ? mcp != null
+  if ((production && !textOnly) || !path.isAbsolute(cwd || '') || (textOnly ? mcp != null
     : !mcp || !path.isAbsolute(mcp.command || '') || !Array.isArray(mcp.args)
       || mcp.args.some(a => typeof a !== 'string' || a.includes('\0')) || /[\0\r\n]/.test(mcp.command)))
     throw failure('The assistant workspace or guarded MCP command is invalid.');
   const guarded = textOnly ? null : { command: mcp.command, args: [...mcp.args], env: { ...(mcp.env || {}) } };
+  const instructions = production ? PRODUCTION_INSTRUCTIONS : CHAT_INSTRUCTIONS;
   if (Object.entries(guarded?.env || {}).some(([k, v]) => !/^[A-Za-z_][A-Za-z0-9_]*$/.test(k) || typeof v !== 'string' || v.includes('\0')))
     throw failure('The guarded MCP environment is invalid.');
   let channel = null, active = null, authenticated = false, closing = false, sequence = 0, boundSession = null, connectPromise = null, runReserved = false;
@@ -255,7 +258,7 @@ export function createAssistantClient({ provider, executable, cwd, mcp, textOnly
         if (closing) throw failure('The assistant session is closed.');
         const required = provider === 'codex' ? ['--strict-config', '--listen']
           : ['--output-format', '--verbose', '--include-partial-messages', '--mcp-config', '--strict-mcp-config', '--tools', '--allowedTools', '--resume', '--settings',
-            ...(textOnly ? CHAT_CLAUDE_FLAGS : [])];
+            ...(textOnly ? CHAT_CLAUDE_FLAGS : []), ...(production ? ['--input-format'] : [])];
         if (help.code !== 0 || required.some(flag => !help.text.includes(flag))) throw failure('Update the installed CLI to use this assistant connection.', 'ASSISTANT_UNAVAILABLE');
         if (provider === 'claude') {
           const auth = await smallCommand(exe, ['auth', 'status'], cwd, spawnFn);
@@ -271,8 +274,8 @@ export function createAssistantClient({ provider, executable, cwd, mcp, textOnly
             const owned = transport(launch(exe, [...args, ...extra], cwd, spawnFn), codexLine, rejectPending);
             channel = owned;
             owned.closed.then(() => { if (channel === owned) { authenticated = false; rejectPending(failure('The Codex connection closed before the turn settled.')); } });
-            await rpc('initialize', { clientInfo: { name: textOnly ? 'aiplay_chat' : 'aiplay_daw',
-              title: textOnly ? 'AIPLAY Chat assistant' : 'AIPLAY DAW assistant', version: '0.1.0' } });
+            await rpc('initialize', { clientInfo: { name: production ? 'aiplay_production' : textOnly ? 'aiplay_chat' : 'aiplay_daw',
+              title: production ? 'AIPLAY Production assistant' : textOnly ? 'AIPLAY Chat assistant' : 'AIPLAY DAW assistant', version: '0.1.0' } });
             owned.write({ method: 'initialized', params: {} });
             return (await rpc('config/read', { includeLayers: false })).config;
           };
@@ -315,10 +318,17 @@ export function createAssistantClient({ provider, executable, cwd, mcp, textOnly
     return connectPromise;
   }
 
-  async function run({ text, sessionId = null, signal, onSessionId }) {
+  async function run({ text, images = [], sessionId = null, signal, onSessionId }) {
     if (active || runReserved) throw failure('This assistant already has an active turn.');
     if (typeof text !== 'string' || !text.trim() || text.length > 64_000) throw failure('Send a message of at most 64,000 characters.');
+    if (!Array.isArray(images) || images.length > (production ? 3 : 0)
+        || images.some(image => image?.mimeType !== 'image/jpeg' || typeof image.data !== 'string'
+          || !image.data.length || image.data.length > 440_000 || image.data.length % 4
+          || !/^[A-Za-z0-9+/]+={0,2}$/.test(image.data))) {
+      throw failure('Production review accepts up to three bounded JPEG stills.');
+    }
     if (sessionId !== null && (typeof sessionId !== 'string' || !SAFE_ID.test(sessionId))) throw failure('The saved assistant session ID is invalid.');
+    if (production && sessionId !== null) throw failure('A Production turn starts with the selected shot.');
     if (boundSession && sessionId !== boundSession) throw failure('This client belongs to a different assistant session.');
     if (typeof onSessionId !== 'function') throw failure('The assistant needs a durable session recorder before it can run.');
     if (signal?.aborted) throw aborted();
@@ -336,10 +346,11 @@ export function createAssistantClient({ provider, executable, cwd, mcp, textOnly
       if (provider === 'codex') {
         const result = await rpc(sessionId ? 'thread/resume' : 'thread/start', {
           ...(sessionId ? { threadId: sessionId, excludeTurns: true } : {}), cwd, sandbox: 'read-only', approvalPolicy: 'never',
+          ...(production && { ephemeral: true }),
           config: { ...codexConfig(guarded), ...(textOnly ? CHAT_CODEX_CONFIG : {}),
             mcp_servers: { ...Object.fromEntries(disabledMcpNames.filter(n => textOnly || n !== 'aiplay_daw').map(n => [n, { enabled: false }])), ...codexConfig(guarded).mcp_servers },
             plugins: Object.fromEntries(disabledPluginNames.map(n => [n, { enabled: false }])),
-          }, developerInstructions: textOnly ? CHAT_INSTRUCTIONS
+          }, developerInstructions: textOnly ? instructions
             : 'Work only through the aiplay_daw MCP server for the open DAW project. Do not access the filesystem, shell, browser, other applications or other projects.',
         });
         const id = result?.thread?.id;
@@ -359,7 +370,9 @@ export function createAssistantClient({ provider, executable, cwd, mcp, textOnly
             || rows.some(s => !own.includes(s) && (s.runtimeStatus !== 'disabled' || s.toolsError || Object.keys(s.tools || {}).length)))
           throw failure(textOnly ? 'Codex could not verify text-only Chat.' : 'Codex could not verify the guarded DAW tools.');
         if (turn.cancelRequested || signal?.aborted) throw aborted();
-        const started = await rpc('turn/start', { threadId: id, cwd, approvalPolicy: 'never', sandboxPolicy: { type: 'readOnly', networkAccess: false }, input: [{ type: 'text', text }] });
+        const input = [{ type: 'text', text }, ...images.map(({ mimeType, data }) => ({ type: 'image', url: `data:${mimeType};base64,${data}` }))];
+        const started = await rpc('turn/start', { threadId: id, cwd, approvalPolicy: 'never',
+          sandboxPolicy: { type: 'readOnly', networkAccess: false }, input });
         if (!started?.turn?.id) throw failure('Codex did not acknowledge its turn.');
         turn.turnId = started.turn.id;
         if (turn.cancelRequested) await interrupt();
@@ -374,8 +387,9 @@ export function createAssistantClient({ provider, executable, cwd, mcp, textOnly
         const args = ['-p', '--output-format', 'stream-json', '--verbose', '--include-partial-messages',
           '--strict-mcp-config', '--mcp-config', JSON.stringify({ mcpServers }),
           '--tools', '', ...(guarded ? ['--allowedTools', 'mcp__aiplay_daw__*']
-            : ['--safe-mode', '--disable-slash-commands', '--system-prompt', CHAT_INSTRUCTIONS, '--disallowedTools', 'mcp__*']),
+            : ['--safe-mode', '--disable-slash-commands', '--system-prompt', instructions, '--disallowedTools', 'mcp__*']),
           '--permission-mode', 'default',
+          ...(production ? ['--no-session-persistence', '--max-turns', '1', ...(images.length ? ['--input-format', 'stream-json'] : [])] : []),
           '--settings', JSON.stringify({ disableAllHooks: true }), ...(sessionId ? ['--resume', sessionId] : [])];
         let terminal = null, seenId = sessionId, initialized = false, streamId = 'message';
         const calls = new Map();
@@ -415,7 +429,13 @@ export function createAssistantClient({ provider, executable, cwd, mcp, textOnly
           if (m.type === 'result') terminal = m;
         };
         channel = transport(launch(exe, args, cwd, spawnFn, env), line, e => turn.done.reject(e));
-        channel.child.stdin.end(text);
+        const input = images.length ? JSON.stringify({
+          type: 'user', parent_tool_use_id: null, session_id: sessionId || '',
+          message: { role: 'user', content: [{ type: 'text', text }, ...images.map(({ mimeType, data }) => ({
+            type: 'image', source: { type: 'base64', media_type: mimeType, data },
+          }))] },
+        }) + '\n' : text;
+        channel.child.stdin.end(input);
         const settled = channel.closed.then(exit => {
           if (turn.cancelRequested || signal?.aborted) throw aborted();
           if (exit.code !== 0 || exit.signal || !terminal || terminal.is_error || terminal.subtype !== 'success') throw failure('The Claude Code turn did not complete successfully.');

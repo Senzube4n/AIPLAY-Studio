@@ -2470,5 +2470,22 @@ export function createMvRoutes(deps) {
     }
   }
 
-  return { handle, analyze, segment, pauseRunningPlans };
+  // The selected-shot assistant acknowledges queue acceptance and lets the
+  // existing generator finish and file the take through its normal path.
+  function assistantRender({ slug, segmentId, prompt, seed, loop, assertApproved }) {
+    return new Promise((resolve, reject) => {
+      let accepted = false;
+      generateClip(deps, slug, { segmentId, prompt, seed, loop, actor: "user", assertApproved,
+        onQueued(info) {
+          accepted = true;
+          resolve(info);
+        },
+      }).catch(error => {
+        if (!accepted) reject(error);
+        else console.error(`  [mv] ${slug}: ${error?.message || error}`);
+      });
+    });
+  }
+
+  return { handle, analyze, segment, pauseRunningPlans, assistantRender };
 }

@@ -522,6 +522,9 @@ node server/mv/blockout_test.js || exit 1
 # per-take evidence — including that a take from before this feature admits it
 # has none rather than borrowing the row's current prompt.
 node server/mv/shot_test.js || exit 1
+# Selected-shot proposals stay read-only before approval; exercise the editor,
+# route, vision budget and native render handoff with isolated fixtures.
+node --test server/production-assistant/actions_test.js server/production-assistant/routes_test.js server/production-assistant/visual-review_test.js server/mv/production-assistant-ui_test.js || exit 1
 # Named reference packs: role selection, persisted edits, Picture order,
 # per-role drift, typed MCP parity and picture-drop teardown. Temp data, no GPU.
 node --check server/mv/references.js || exit 1

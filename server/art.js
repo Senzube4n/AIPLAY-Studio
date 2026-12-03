@@ -928,6 +928,7 @@ export class ArtRunner extends EventEmitter {
    * starts waiting AFTER request() returned (MV's awaitArt) still hears the
    * refusal instead of waiting twenty minutes for an event already gone. */
   #refused = new Map();
+  #builtInVideo = new WeakSet();
 
   /** The refusal for a file this runner just refused under the minors rule,
    *  or null. */
@@ -1551,7 +1552,8 @@ export class ArtRunner extends EventEmitter {
    * and it bit `private` the same way: the route set it, the render ran, and
    * the prompt went into the ledger verbatim because the flag never arrived.
    * Anything new belongs here AND on the job below. */
-  request({ file, caption, title, seed, lyrics, kind = "cover", force = false, video, whisper, actor, asked = false, private: isPrivate = false }) {
+  request({ file, caption, title, seed, lyrics, kind = "cover", force = false, video, whisper, actor,
+    asked = false, private: isPrivate = false, builtInVideo = false }) {
     this.lastRefusal = null;
     /* Set only when the refusal is the minors rule, so a route can answer 422
      * with the one sentence rather than its generic "not queued" 409. */
@@ -1692,6 +1694,7 @@ export class ArtRunner extends EventEmitter {
     /* The wordless fingerprint of what this job will make (server/safety/
      * lineage.js): kept on the job, stamped on the picture or clip it makes. */
     job.safety = fingerprintOf([words ?? ""], { context: job.safetyContext, flags: job.safetyFlags });
+    if (kind === "video" && builtInVideo === true) this.#builtInVideo.add(job);
     this.queue.push(job);
     this.emit("update");
     this.#schedule();
@@ -2662,9 +2665,9 @@ export class ArtRunner extends EventEmitter {
      * prompt. This is what the event reads. */
     job.usedPrompt = prompt;
     let graph = null;
-    /* The receiver accepted a signed built-in graph. A custom workflow chosen
-     * while this job waits behind music cannot replace its model contract. */
-    const customVideo = job.collabVideoBase ? null : assignedTo("video");
+    /* A peer's signed job or an approved Production assistant shot commits to
+     * a built-in graph. That choice stays with the job while it waits. */
+    const customVideo = job.collabVideoBase || this.#builtInVideo.has(job) ? null : assignedTo("video");
     if (customVideo && job.videoControl)
       throw new Error("Video control requires the built-in H3 workflow. Unassign the custom Video workflow first.");
     if (customVideo && job.h3ModelBuildExplicit)

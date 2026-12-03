@@ -351,6 +351,8 @@ import { paintClip, paintDials } from "./reactive_paint.js";
 import { motionClip, motionChoices } from "./reactive_motion.js";
 // Video Workflow (fork-only). See FORK_DELTA.md.
 import { createMvRoutes } from "./mv/routes.js";
+import { createProductionShotActions } from "./production-assistant/actions.js";
+import { createProductionAssistantRoutes } from "./production-assistant/routes.js";
 import { convert as convertAudio, FORMATS as AUDIO_FORMATS } from "./exportAudio.js";
 import * as prov from "./provenance.js";
 /* The welcome window and its capability catalogue (FORK). Additive — it owns
@@ -2527,6 +2529,26 @@ const mvRoutes = createMvRoutes({
   },
 });
 
+const productionAssistant = createProductionAssistantRoutes({
+  config, json, readBody, sameOriginLocalJson, clipDir: CLIP_DIR, assetsDir: mvAssetsDir,
+  actions: createProductionShotActions({
+    localRenderStatus(engine, { steps, usesReferences } = {}) {
+      if (config.musicOnly || config.remoteOnly || config.cloudOnly || cpuOnlyEngine()) {
+        return { ready: false, reason: "Switch to the local video engine to render this shot." };
+      }
+      if (assignedTo("video")) return { ready: false, reason: "A custom Video workflow is active. Open the shot inspector to render with it." };
+      if (!["h3", "ltx"].includes(engine) || !videoReadyFresh(engine).ready) {
+        return { ready: false, reason: "Set up this shot's video model in Models." };
+      }
+      if (clipSpeedupNeeded({ engine, steps, ...(usesReferences ? { refImages: ["shot reference"] } : {}) })) {
+        return { ready: false, reason: "Install the H3 speed-up for this shot's steps and references in Models." };
+      }
+      return { ready: true };
+    },
+    submitRender: mvRoutes.assistantRender,
+  }),
+});
+
 /**
  * The beat analysis for a track, straight from the same on-disk cache
  * `/api/beats/` writes. Three seconds of CPU the first time, milliseconds after.
@@ -3734,6 +3756,7 @@ const server = http.createServer(async (req, res) => {
     if (p === "/api/mv" || p.startsWith("/api/mv/")) {
       if (await mvRoutes.handle(p, req, res, url)) return;
     }
+    if (p.startsWith("/api/production-assistant/") && await productionAssistant(req, res, url)) return;
 
     /* The engine door. Owns /api/engine and its one documented alias, and
      * answers `handled`, so an unknown /api/engine/... path still falls
