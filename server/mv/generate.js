@@ -15,7 +15,7 @@
  */
 import path from "node:path";
 import { readFile, writeFile, mkdir, stat } from "node:fs/promises";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { config } from "../config.js";
 import { stageLibrarySong } from "../songstage.js";
 import { updateProject, readProject, assetsDir, stageAsset, noteRun } from "./store.js";
@@ -821,11 +821,15 @@ export async function pickTake(slug, { target, id, file }) {
  * keepAudio stays FALSE: the timeline supplies the song, and per-clip audio
  * would double against it at every cut.
  */
-export async function generateClip(deps, slug, { segmentId, seed, loop: wantLoop, prompt: promptArg } = {}) {
+export async function generateClip(deps, slug, {
+  segmentId, seed, loop: wantLoop, prompt: promptArg, actor, assertApproved, onQueued,
+} = {}) {
   const { art } = deps;
   const doc = await readProject(slug);
+  if (!doc && assertApproved) assertApproved(null, null);
   if (!doc) throw new Error(`No such project: ${slug}`);
   const seg = doc.segments.find((s) => s.id === segmentId || s.index === segmentId);
+  if ((!seg || seg.mode !== "generate") && assertApproved) assertApproved(doc, null);
   if (!seg) throw new Error(`No such segment: ${segmentId}`);
   if (seg.mode !== "generate") throw new Error(`Segment ${seg.index} is set to ${seg.mode}.`);
   const board = doc.boards.find((b) => b.segmentId === seg.id || b.segmentIndex === seg.index);
@@ -848,6 +852,7 @@ export async function generateClip(deps, slug, { segmentId, seed, loop: wantLoop
    * the precedence (argument → the project's stored edit → the builder) and
    * reports which one won, so the take can record that too. */
   const plan = resolveShot(doc, seg.id, { prompt: promptArg });
+  assertApproved?.(doc, plan);
 
   /* Staging is the one impure step and it stays here. IN ORDER: `<Picture 3>`
    * in the prompt is the third file in this array by construction, which is
@@ -934,7 +939,8 @@ export async function generateClip(deps, slug, { segmentId, seed, loop: wantLoop
    * what every project does, and identity is still the harder thing to repair.
    * This is written down so the next person changing it argues with numbers. */
   const loop = wantLoop === false ? false : (Boolean(boardFrame) && !lastFrame);
-  const file = `clip:mv_${slug}_${seg.id}_${Date.now().toString(36)}`;
+  const clipKey = Date.now().toString(36) + (assertApproved ? `_${randomUUID()}` : "");
+  const file = `clip:mv_${slug}_${seg.id}_${clipKey}`;
   /* Budget mode renders at the vendor's own 0.4-megapixel default. Measured on
    * this card: a 15 s scene at native 1344x768 costs ~45 min; at 864x480 the
    * pixel-frame product drops 2.6x and an overnight batch actually finishes.
@@ -947,9 +953,10 @@ export async function generateClip(deps, slug, { segmentId, seed, loop: wantLoop
   const songConditioned = engine === "ltx" || !useRefs || Boolean(board?.lipSync)
     || doc.brief?.songConditioning === "always";
 
-  requestArt(art, {
+  const job = {
     file, title: `${doc.title} · scene ${seg.index + 1}`, kind: "video", force: true,
-    seed: usedSeed,
+    seed: usedSeed, actor,
+    ...(assertApproved && { builtInVideo: true }),
     video: {
       /* REFERENCES FORCE H3 because it is the only engine here that takes them —
        * but that is a very expensive default at high resolution: H3 at 1920x1088
@@ -1005,7 +1012,20 @@ export async function generateClip(deps, slug, { segmentId, seed, loop: wantLoop
       /* ...and what those pictures were drawn as, whatever their words say now. */
       safetyFlags: castFlags(doc, board ? boardCast(board) : (doc.characters || []).map((c) => c.name), { board }),
     },
-  });
+  };
+  let queued;
+  if (assertApproved) {
+    // Staging may yield to another edit. Recheck under the ordinary project
+    // write queue and submit synchronously while that saved revision is current.
+    await updateProject(slug, current => {
+      assertApproved(current, resolveShot(doc, seg.id, { prompt: promptArg }));
+      queued = requestArt(art, job);
+      return false;
+    });
+  } else {
+    queued = requestArt(art, job);
+  }
+  if (onQueued && !queued?.id) throw new Error("The local Video queue did not accept the shot.");
   const clipAt = Date.now();
   /* ⚠ 40 MINUTES WAS NOT ENOUGH, AND THE FAILURE MODE IS SILENT DATA LOSS.
    *
@@ -1155,6 +1175,7 @@ export async function generateClip(deps, slug, { segmentId, seed, loop: wantLoop
   });
   /* `deps.clipWaitMs` is for a test, which cannot wait two hours. */
   const waitMs = Number(deps.clipWaitMs) > 0 ? Number(deps.clipWaitMs) : CLIP_WAIT_MS;
+  onQueued?.({ jobId: queued.id });
   return withinWait(filed, waitMs, async () => {
     waitedOut = true;
     /* The clock started at the REQUEST, so past it the clip may be rendering

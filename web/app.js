@@ -43,7 +43,7 @@ import { initPages } from "./pages.js";
 import { initVfx, vfxOpen } from "./vfx.js";
 
 // Video Workflow (fork-only). See FORK_DELTA.md.
-import { wfOpen, initWorkflow } from "./mv.js";
+import { wfOpen, initWorkflow, wfCloseShotAssistant } from "./mv.js";
 // The welcome window (fork-only): opens once on a fresh install, re-openable
 // from About. Writes no copy of its own — it renders the catalogue served by
 // server/welcome/, which is the same document studio_capabilities returns.
@@ -20860,6 +20860,7 @@ function setView(name, options) {
   $("studio").hidden = name !== "studio";
   // Video Workflow (fork-only). See FORK_DELTA.md.
   $("workflow").hidden = name !== "workflow";
+  if (name !== "workflow") wfCloseShotAssistant();
   $("avatars").hidden = name !== "avatars";
   showAvatarWorkshop(name === "avatars");
   if (name === "workflow") wfOpen();
