@@ -2035,6 +2035,45 @@
         <button class="edtool" type="button" id="spReveal" title="Show in folder" aria-label="Show in folder">📁</button>
       </div>
 
+      <details class="sidedetails take-mix" id="takeMix">
+        <summary>Mix</summary>
+        <div class="mix-body">
+          <div class="chips" role="group" aria-label="Compare take">
+            <button type="button" class="btn2" id="mixOriginal" aria-pressed="true">A · Original</button>
+            <button type="button" class="btn2" id="mixProcessed" aria-pressed="false" disabled>B · EQ</button>
+          </div>
+          <div class="mix-transport">
+            <button type="button" class="edtool" id="mixPlay">Play</button>
+            <input id="mixSeek" type="range" min="0" max="0" step="0.1" value="0" aria-label="Seek in take" disabled>
+            <span class="hint" id="mixTime">0:00 / 0:00</span>
+          </div>
+          <audio id="mixAudio" preload="metadata"></audio>
+          <div class="mix-bands">
+            <label for="mixCut"><input type="checkbox" id="mixCut"> Low cut</label>
+            <input id="mixHz" type="range" min="20" max="300" step="1" value="80" aria-label="Low cut frequency" disabled><output for="mixHz" id="mixHzValue">80 Hz</output>
+            <label for="mixLow">Low <small>120 Hz</small></label>
+            <input id="mixLow" type="range" min="-12" max="12" step="0.5" value="0"><output for="mixLow" id="mixLowValue">0 dB</output>
+            <label for="mixLowMid">Low-mid <small>500 Hz</small></label>
+            <input id="mixLowMid" type="range" min="-12" max="12" step="0.5" value="0"><output for="mixLowMid" id="mixLowMidValue">0 dB</output>
+            <label for="mixHighMid">High-mid <small>2 kHz</small></label>
+            <input id="mixHighMid" type="range" min="-12" max="12" step="0.5" value="0"><output for="mixHighMid" id="mixHighMidValue">0 dB</output>
+            <label for="mixHigh">High <small>6 kHz</small></label>
+            <input id="mixHigh" type="range" min="-12" max="12" step="0.5" value="0"><output for="mixHigh" id="mixHighValue">0 dB</output>
+            <label for="mixGain">Output gain</label>
+            <input id="mixGain" type="range" min="-12" max="12" step="0.5" value="0"><output for="mixGain" id="mixGainValue">0 dB</output>
+          </div>
+          <div class="chips">
+            <button type="button" class="btn2" id="mixPreview">Preview EQ</button>
+            <button type="button" class="edtool" id="mixReset">Reset</button>
+            <button type="button" class="btn2" id="mixKeep" disabled>Save as new version</button>
+            <button type="button" class="btn2" id="mixOpenSaved" hidden>Open saved version</button>
+          </div>
+          <div class="chips" aria-live="polite">
+            <span id="mixStatus" class="chip" hidden></span><span id="mixPeak" class="chip" hidden></span>
+          </div>
+        </div>
+      </details>
+
       <section class="sidesec" id="spProduction" aria-labelledby="spProductionTitle" hidden>
         <div class="sidelab" id="spProductionTitle">Production</div>
         <div class="chips">
@@ -2042,6 +2081,11 @@
           <span class="chip" id="spStemStatus" role="status" hidden></span>
         </div>
         <div class="chips" id="spStemDownloads" aria-label="Stem downloads" role="group" hidden></div>
+        <div class="chips" id="spStemExport" hidden>
+          <button class="btn2" type="button" id="spStemProjectBtn">Open stems in Studio DAW</button>
+          <a class="btn2" id="spStemProjectLink" target="_blank" rel="noopener" hidden>Open prepared project</a>
+          <span class="chip" id="spStemProjectStatus" role="status" hidden></span>
+        </div>
         <div class="chips" id="spScoreExports" aria-label="Score exports" role="group" hidden>
           <a class="btn2" id="spScoreMidi" download>Download score MIDI</a>
           <button class="btn2" type="button" id="spScoreProjectBtn">Send score to DAW</button>

@@ -526,6 +526,11 @@ export function foldOrigin(events) {
         break;
       case "edit":
         o.editsBy[who]++;
+        if (o.class === null && e.data?.op === "mix-eq" && e.data.sourceOrigin?.class === "ai-generated") {
+          o.class = "ai-generated";
+          o.model = e.data.sourceOrigin.model || null;
+          o.outputRights = e.data.sourceOrigin.outputRights || null;
+        }
         if (who === "user" && o.class === "ai-generated") o.class = "ai-assisted-human-edited";
         // A composite assembled from sources this ledger has no events for
         // (e.g. a VFX render landing in the clips library): the honest label

@@ -58,7 +58,7 @@
  * how the routes answer "what did this edit touch".
  */
 import { readFileSync } from "node:fs";
-import { readFile, writeFile, mkdir, readdir, rm } from "node:fs/promises";
+import { readFile, writeFile, mkdir, readdir, rm, mkdtemp, lstat } from "node:fs/promises";
 import { renameAtomic } from "../fs-atomic.js";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -72,7 +72,7 @@ import {
   migrateTrackMixer, migrateDocMixer, mixerAudible, mixerReach, mixerSigBundle,
 } from "./mixer.js";
 
-export const DAW_DIR = () => path.join(config.outputDir, "daw");
+export const DAW_DIR = (outputDir = config.outputDir) => path.join(outputDir, "daw");
 export const projectDir = (slug) => path.join(DAW_DIR(), slug);
 export const cacheDir = (slug) => path.join(projectDir(slug), "cache");
 /* [DAWREC] where a project's recorded takes, imports and comps live —
@@ -715,6 +715,42 @@ export async function createProject(name, opts = {}) {
   while (await readProject(slug)) slug = `${doc.slug}-${n++}`;
   doc.slug = slug;
   return enqueue(slug, () => writeDoc(slug, doc));
+}
+
+/** Prepare assets within the project volume. The directory rename is the only
+ * moment the completed import becomes visible to the DAW. */
+export async function publishStemProject(outputDir, doc, prepare) {
+  const root = DAW_DIR(outputDir);
+  const target = path.join(root, doc.slug);
+  const existing = async () => {
+    const saved = await readFile(path.join(target, "project.json"), "utf8")
+      .then(JSON.parse, (error) => { if (error.code === "ENOENT") return null; throw error; });
+    return saved?.stemImport === doc.stemImport;
+  };
+  return enqueue(doc.slug, async () => {
+    if (await existing()) return { slug: doc.slug, reused: true };
+    const occupied = await lstat(target).then(() => true, (error) => {
+      if (error.code === "ENOENT") return false;
+      throw error;
+    });
+    if (occupied) throw new Error("This stem project folder is already in use.");
+    const scratch = path.join(root, ".imports");
+    await mkdir(scratch, { recursive: true });
+    const stage = await mkdtemp(path.join(scratch, "stems-"));
+    try {
+      await prepare(path.join(stage, "audio"));
+      await writeFile(path.join(stage, "project.json"), JSON.stringify(doc, null, 2), "utf8");
+      try {
+        await renameAtomic(stage, target);
+      } catch (error) {
+        if (await existing()) return { slug: doc.slug, reused: true };
+        throw error;
+      }
+      return { slug: doc.slug, reused: false };
+    } finally {
+      await rm(stage, { recursive: true, force: true }).catch(() => {});
+    }
+  });
 }
 
 export async function deleteProject(slug) {

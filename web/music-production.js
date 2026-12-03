@@ -19,12 +19,17 @@ export function mountMusicProduction({ offerSetup, refresh, request = globalThis
   const separate = el("spSeparate");
   const stemStatus = el("spStemStatus");
   const stemDownloads = el("spStemDownloads");
+  const stemExport = el("spStemExport");
+  const stemProjectButton = el("spStemProjectBtn");
+  const stemProjectLink = el("spStemProjectLink");
+  const stemProjectStatus = el("spStemProjectStatus");
   const scoreExports = el("spScoreExports");
   const scoreMidi = el("spScoreMidi");
   const projectButton = el("spScoreProjectBtn");
   const projectLink = el("spScoreProjectLink");
   const projectStatus = el("spScoreProjectStatus");
   const splits = new Map();
+  const stemProjects = new Map();
   const projects = new Map();
   let track, art, stemKey, scoreKey;
 
@@ -73,6 +78,16 @@ export function mountMusicProduction({ offerSetup, refresh, request = globalThis
     else if (recent?.stems === 0 && !stems.length) chip(stemStatus, "No stems saved", "err");
     else chip(stemStatus);
 
+    stemExport.hidden = !stems.length;
+    if ((running || queued) && !stemProjects.get(track.file)?.pending) stemProjects.delete(track.file);
+    const stemProject = stemProjects.get(track.file);
+    stemProjectButton.disabled = !!stemProject?.pending || !!running || !!queued;
+    stemProjectLink.hidden = !stemProject?.slug;
+    if (stemProject?.slug) stemProjectLink.href = `/daw.html?project=${encodeURIComponent(stemProject.slug)}`;
+    if (stemProject?.pending) chip(stemProjectStatus, "Preparing DAW project…", "busy");
+    else if (stemProject?.error) chip(stemProjectStatus, "DAW import failed", "err", stemProject.error);
+    else chip(stemProjectStatus);
+
     scoreKey = track.scoreSlug && track.scoreVersion ? JSON.stringify([track.scoreSlug, track.scoreVersion]) : null;
     scoreExports.hidden = !scoreKey;
     if (!scoreKey) return;
@@ -106,6 +121,43 @@ export function mountMusicProduction({ offerSetup, refresh, request = globalThis
     } finally {
       paint();
       refresh();
+    }
+  });
+
+  stemProjectButton.addEventListener("click", async () => {
+    const file = track?.file;
+    if (!file || stemExport.hidden || stemProjectButton.disabled) return;
+    let tab;
+    try {
+      tab = doc.defaultView?.open("about:blank", "_blank");
+      if (tab) {
+        tab.opener = null;
+        tab.document.title = "Preparing DAW project";
+        tab.document.body.textContent = "Preparing DAW project…";
+      }
+    } catch {
+      tab?.close();
+      tab = null;
+    }
+    stemProjects.set(file, { pending: true });
+    paint();
+    try {
+      const result = await postJson("/api/daw/from-stems", { file }, request);
+      if (result.error || !result.daw) throw new Error(result.error || "Studio could not open the project.");
+      stemProjects.set(file, { slug: result.daw });
+      if (tab && !tab.closed) {
+        try {
+          tab.location.href = new URL(`/daw.html?project=${encodeURIComponent(result.daw)}`, doc.baseURI).href;
+          stemProjects.delete(file);
+        } catch { tab.close(); }
+      }
+    } catch (error) {
+      tab?.close();
+      stemProjects.set(file, { error: error.message });
+    } finally {
+      const focusLink = track?.file === file && doc.activeElement === stemProjectButton && stemProjects.get(file)?.slug;
+      paint();
+      if (focusLink) stemProjectLink.focus();
     }
   });
 

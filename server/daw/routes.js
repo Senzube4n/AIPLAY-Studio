@@ -84,6 +84,7 @@ import {
 import { bigroomPlan, resolveRefs } from "./arrange.js";
 import { bounceOrigin } from "./bounce-origin.js";
 import { bounceOptions } from "./bounce-options.js";
+import { openStemProject } from "./stem-project.js";
 import * as prov from "../provenance.js";
 /* engine.py imports scipy.signal at the top: a python without SciPy (or any
  * module) answers a sentence naming the module, the python and the pip line —
@@ -1225,52 +1226,49 @@ export function createDawRoutes(deps) {
   const takeUrl = (slug, file) =>
     `/api/daw/take/${encodeURIComponent(slug)}/${encodeURIComponent(file)}`;
 
-  /**
-   * The import pipeline both hands share: decode ANY audio file to the
-   * project rate, re-encode as a write-once FLAC asset, land it as an audio
-   * clip at the named position. `srcPath` is a server-local file (the MCP
-   * path) or an uploaded temp file (the browser path).
-   */
+  /** Decode and save a write-once project-rate stereo (or source mono) asset. */
+  async function encodeImportedClip(dir, sr, srcPath, props) {
+    const impId = newId("imp", 6);
+    await mkdir(dir, { recursive: true });
+    const dec = await runCapture("decode", {
+      path: srcPath, sr,
+      preserve_stereo: true,
+      out: path.join(dir, `.raw_${impId}.f32`),
+    }, 300_000);
+    let enc;
+    try {
+      enc = await runCapture("encode", {
+        sr, raw: dec.out, out: path.join(dir, `${impId}.flac`),
+        channels: dec.channels || 1,
+      }, 300_000);
+    } finally {
+      await unlink(dec.out).catch(() => {});
+    }
+    const clip = blankAudioClip(path.basename(enc.out), {
+      ...props, durSamples: enc.n_samples, channels: enc.channels || 1,
+      format: enc.format, peak: enc.peak, sr, source_channels: dec.src_channels,
+      source_sr: dec.src_sr, ...(enc.note ? { note: enc.note } : {}),
+    });
+    return { clip, dec, enc };
+  }
+
+  /** The browser upload and the server-local import share the same clip path. */
   async function importAsset(req, slug, b, srcPath, sourceName) {
     const doc = await readProject(slug);
     if (!doc) throw new Error("No such project.");
     const track = findTrack(doc, b.track);
     const at = normPos(doc, { bar: b.bar ?? 1, beat: b.beat ?? 1, tick: b.tick ?? 0 }, "import position");
-    const impId = newId("imp", 6);
-    await mkdir(audioDir(slug), { recursive: true });
-    const dec = await runCapture("decode", {
-      path: srcPath, sr: doc.sr,
-      preserve_stereo: true,
-      out: path.join(audioDir(slug), `.raw_${impId}.f32`),
-    }, 300_000);
-    let enc;
-    try {
-      enc = await runCapture("encode", {
-        sr: doc.sr, raw: dec.out, out: path.join(audioDir(slug), `${impId}.flac`),
-        channels: dec.channels || 1,
-      }, 300_000);
-    } finally {
-      unlink(dec.out).catch(() => {});
-    }
     const gainDb = b.gain_db === undefined ? 0
       : inRange(b.gain_db, LIMITS.gainDb[0], LIMITS.gainDb[1], "gain_db");
-    let clipOut = null;
+    const { clip: clipOut, dec, enc } = await encodeImportedClip(audioDir(slug), doc.sr, srcPath,
+      { name: b.name || sourceName || "import", ...at, gainDb, by: byOf(b) });
     const m = await mutate(slug, b, "import_audio", (d) => {
       const t = findTrack(d, track.id);
       if ((t.audioClips || []).length >= LIMITS.audioClipsPerTrack) {
         throw new Error(`Track ${t.id} already has ${LIMITS.audioClipsPerTrack} audio clips.`);
       }
-      const clip = blankAudioClip(path.basename(enc.out), {
-        name: b.name || sourceName || "import",
-        bar: at.bar, beat: at.beat, tick: at.tick,
-        durSamples: enc.n_samples, gainDb, by: byOf(b),
-        channels: enc.channels || 1, format: enc.format, peak: enc.peak,
-        sr: doc.sr, source_channels: dec.src_channels, source_sr: dec.src_sr,
-        ...(enc.note ? { note: enc.note } : {}),
-      });
-      t.audioClips.push(clip);
-      clipOut = clip;
-      return { clip, ledger: { detail: `${clip.name} at ${at.bar}.${at.beat}.${at.tick} (${enc.seconds}s)` } };
+      t.audioClips.push(clipOut);
+      return { clip: clipOut, ledger: { detail: `${clipOut.name} at ${at.bar}.${at.beat}.${at.tick} (${enc.seconds}s)` } };
     });
     /* Actor honesty: an import is an import whoever drives it — the origin
      * is third-party/existing unless the human declares otherwise. */
@@ -1299,6 +1297,29 @@ export function createDawRoutes(deps) {
 
   async function handle(req, res, url) {
     const p = url.pathname;
+
+    if (p === "/api/daw/from-stems" && req.method === "POST") {
+      if (req.lanClient || !deps.sameOriginLocalJson?.(req)) {
+        return json(res, 403, { error: "Open the stems from Studio on this computer." }), true;
+      }
+      try {
+        const { file } = await readBody(req, 4096);
+        const outputDir = config.outputDir;
+        const result = await openStemProject({ file, takes: deps.takes, stemsBusy: deps.stemsBusy, outputDir,
+          importClip: async (folder, sr, source, name) => (await encodeImportedClip(folder, sr, source, { name })).clip });
+        for (const track of result.imported) {
+          const clip = track.clip;
+          provNote({ dir: path.join(DAW_DIR(outputDir), result.slug) }, {
+            actor: actorOf(req), type: "import", asset: `audio/${clip.file}`,
+            data: { kind: "audio", source: `stems/${track.source}`, take: file, origin: "third-party/existing",
+              seconds: clip.durSamples / clip.sr, sr: clip.sr, clip: clip.id, track: track.id },
+          });
+        }
+        return json(res, 200, { ok: true, daw: result.slug, reused: result.reused }), true;
+      } catch (error) {
+        return failWith(res, error, error.tooBig ? 413 : error.status || 400), true;
+      }
+    }
 
     /* ---- reads ---- */
     if (p === "/api/daw/plugins" && req.method === "GET") {
