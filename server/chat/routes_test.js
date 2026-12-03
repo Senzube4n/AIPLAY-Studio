@@ -280,6 +280,66 @@ console.log("\nREOPENING IT IN A NEW PROCESS");
   srv2.close();
 }
 
+/* Mount the installed assistant routes on an actual loopback origin. The
+ * provider is simulated, but ownership, SSE and disk history are real. */
+console.log("\nINSTALLED CHAT ASSISTANTS");
+{
+  const config = { uiPort: 0, paths: { appData: dir } };
+  const inputs = [];
+  let signedIn = true;
+  const routes = createChatRoutes({ json, readBody, config, dir, engine: { objectInfo: async () => ({}) }, tools,
+    discoverAssistants: async () => ({ codex: { command: "fixture" }, claude: { command: "fixture" } }),
+    assistantClient: ({ provider, textOnly, onEvent }) => ({
+      connect: async () => ({ authenticated: signedIn }),
+      close: async () => {},
+      run: async ({ text, sessionId, onSessionId }) => {
+        inputs.push({ provider, textOnly, text, sessionId });
+        await onSessionId("private_provider_id");
+        onEvent({ type: "delta", id: "reply", text: "partial" });
+        onEvent({ type: "message", id: "reply", text: "complete answer" });
+      },
+    }),
+  });
+  const studio = http.createServer(async (req, res) => {
+    if (!await routes(req, res, new URL(req.url, "http://localhost"))) json(res, 404, {});
+  });
+  await new Promise((resolve) => studio.listen(0, "127.0.0.1", resolve));
+  config.uiPort = studio.address().port;
+  const origin = `http://127.0.0.1:${config.uiPort}`;
+  const browser = { "sec-fetch-site": "same-origin" };
+  const api = (suffix, options = {}) => fetch(origin + "/api/chat" + suffix, options);
+  const send = (provider, body, from = origin) => api(`/assistant/${provider}`, {
+    method: "POST", headers: { "content-type": "application/json", origin: from }, body: JSON.stringify(body),
+  });
+  const events = (body) => body.split("\n").filter((line) => line.startsWith("data:")).map((line) => JSON.parse(line.slice(5)));
+  try {
+    const models = await (await api("/models", { headers: browser })).json();
+    ok("Studio offers both installed sign-in paths", models.assistants?.map((row) => row.file).join() === "cli:codex,cli:claude");
+    const denied = await send("codex", { message: "do not run" }, "https://foreign.example");
+    ok("the CLI route rejects an external origin before launch", denied.status === 403 && inputs.length === 0);
+    await denied.text();
+    signedIn = false;
+    const unsigned = await send("codex", { message: "unsent prompt" });
+    const unpublished = await (await api("/assistant/codex/sessions", { headers: browser })).json();
+    ok("checking sign-in before a turn keeps rejected prompts out of history", unsigned.status === 401 && unpublished.sessions.length === 0);
+    await unsigned.text();
+    signedIn = true;
+    const one = events(await (await send("codex", { message: "first" })).text());
+    const id = one[0]?.session;
+    ok("the CLI turn streams text and saves its final reply",
+      id && one.some((row) => row.type === "stream" && row.kind === "text") && one.some((row) => row.type === "say" && row.text === "complete answer"));
+    const history = await (await api(`/assistant/codex/sessions?id=${id}`, { headers: browser })).json();
+    ok("earlier chats omit the provider-side conversation identifier", history.turns?.length === 2 && !JSON.stringify(history).includes("private_provider_id"));
+    const wrong = await send("claude", { message: "wrong provider", session: id });
+    ok("a prior conversation can only be resumed with its original provider", wrong.status === 404 && inputs.length === 1);
+    await wrong.text();
+    await (await send("codex", { message: "again", session: id })).text();
+    ok("the server resumes only the identifier it saved", inputs[1]?.sessionId === "private_provider_id" && inputs.every((entry) => entry.textOnly));
+    const list = await (await api("/sessions", { headers: browser })).json();
+    ok("CLI history stays outside the Studio-model chat list", list.sessions?.every((row) => row.id !== id));
+  } finally { studio.close(); }
+}
+
 server.close();
 await rm(dir, { recursive: true, force: true });
 

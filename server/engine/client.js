@@ -619,9 +619,11 @@ export function createEngineClient(deps = {}) {
   async function dispatchAvailable(spec = {}) {
     externalMusicWork.assertFree();
     /* Local stand-ins chosen on the Models screen, applied BEFORE the record is
-     * built so the ledger names the file that actually rendered. */
+     * built so the ledger names the file that actually rendered. A caller that
+     * preflighted its resolved names has already applied these choices once. */
     const files = await scanBases(await engineBases(config));
-    const graph = resolveGraphModels(applyModelOverrides(spec.graph, config.modelOverrides), files);
+    const withOverrides = spec.modelOverridesApplied === true ? spec.graph : applyModelOverrides(spec.graph, config.modelOverrides);
+    const graph = resolveGraphModels(withOverrides, files);
     const problems = graphProblems(graph);
     if (problems.length) {
       const err = new Error(`this graph cannot be run: ${problems[0]}`);

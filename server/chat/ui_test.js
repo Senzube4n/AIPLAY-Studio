@@ -38,7 +38,7 @@ import { systemPrompt } from "./loop.js";
  * one function that can put a tag on the page that the model asked for. Nothing
  * in web/chat.js touches the DOM at module scope (the bootstrap is guarded), so
  * importing it here costs nothing. */
-import { renderMarkdown, gpuWarning, cancelGpuWarning } from "../../web/chat.js";
+import { chatPath, renderMarkdown, gpuWarning, cancelGpuWarning } from "../../web/chat.js";
 import { createCommunityRoutes } from "../music/community-tools.js";
 
 let pass = 0;
@@ -77,10 +77,11 @@ const ROUTECODE = noComments(ROUTES);
 console.log("\nTHE PARITY GATE");
 
 /** Every path this page fetches, with the method it uses. */
-const fetches = [...CODE.matchAll(/fetch\(\s*(?:`([^`]+)`|"([^"]+)")\s*(?:,\s*\{([\s\S]*?)\}\s*\))?/g)]
+const fetches = [...CODE.matchAll(/fetch\(\s*(?:`([^`]+)`|"([^"]+)"|(chatPath\(\)))\s*(?:,\s*\{([\s\S]*?)\}\s*\))?/g)]
   .map((m) => {
-    const raw = m[1] ?? m[2] ?? "";
-    const opts = m[3] || "";
+    // The Studio composer also uses the same path builder for installed assistants.
+    const raw = (m[1] ?? m[2] ?? '${chatPath()}').replace(/^\$\{(?:endpoint|chatPath\(\))\}/, chatPath(""));
+    const opts = m[4] || "";
     const method = /method:\s*"([A-Z]+)"/.exec(opts)?.[1] || "GET";
     /* `?id=${...}` and the like: the PATH is what the route matches on. */
     return { path: raw.split("?")[0], method, raw };

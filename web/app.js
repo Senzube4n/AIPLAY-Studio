@@ -10,6 +10,7 @@ import { mountYue2StyleAdapters } from './yue2-style-adapters.js';
 import { updateLocalModelAccess } from './local-model-access.js';
 import { createVectorizer } from './vectorize-controls.js';
 import { mountFullPlayerScore } from './full-player-score.js';
+import { mountMusicProduction, requestStemSeparation } from './music-production.js';
 import { musicBatchIdea } from './music-batch-spec.js';
 var iedVectorizer = null;
 /* AIPLAY Studio — UI.
@@ -99,6 +100,7 @@ const uiProse = (s) => String(s ?? "").split(/(?<=[.!?])\s+/).map((t) => {
 // Module-level DOM singletons belong at the top.
 const audio = $("audio");
 const fullPlayerScore = mountFullPlayerScore({audio});
+const musicProduction = mountMusicProduction({ offerSetup: (...args) => offerSetup(...args), refresh: () => poll() });
 
 // Disk, in the units people actually think in. Base 1000 to match what Explorer
 // reports for the same folder, so the two never appear to disagree.
@@ -759,7 +761,7 @@ function paintMusicModelSelect(sel) {
  * screen. A current pick whose files went missing shows "Find" beside it.
  *
  * `var`, not `const`: musicEnginePaint() calls the painter from early in boot. */
-var PRESET_IMAGE_CAP = { "moss-image": "moss-image", "qwen-image-2.1": "qwen-image-2.1", flux2: "coverArt", zimage: "imageZImage", "zimage-base": "imageZImageBase",
+var PRESET_IMAGE_CAP = { "moss-image": "moss-image", "ming-image": "ming-image", "qwen-image-2.1": "qwen-image-2.1", flux2: "coverArt", zimage: "imageZImage", "zimage-base": "imageZImageBase",
   anima: "imageAnima", krea2: "imageKrea2", ideogram4: "imageIdeogram" };
 var PRESET_VIDEO_CAP = { ltx: "videoLtx", h3: "video", fasth3: "videoFastH3" };
 /* What the rows read that /api/models does not carry: the covers pick, the
@@ -5022,10 +5024,7 @@ async function onRowClick(e) {
      * was never seen. Now the lyrics row's shape: a refusal that names a setup
      * offers it, any other is said; `joined` (a split of this song already
      * running) and a queued split need no words — the Jobs row shows them. */
-    fetch("/api/stems", {
-      method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action: "run", file: decodeURIComponent(st.dataset.stems) }),
-    }).then((r) => r.json()).then((r) => {
+    requestStemSeparation(decodeURIComponent(st.dataset.stems)).then((r) => {
       if (r.error && r.setup && typeof offerSetup === "function") offerSetup(r.setup, r.error);
       else if (r.error) alert(r.error);
     }).catch(() => {}).then(poll);
@@ -5520,6 +5519,7 @@ function openSong(file) {
   paintProvenance(t);
   // typeof: server/music-native-progress-ui_test.js lifts openSong with only the names it injects.
   if (typeof paintSongRights === "function") paintSongRights(t);
+  if (typeof musicProduction !== "undefined") musicProduction.update(t, state.lastStatus?.art);
   $("songPanel").hidden = false;
 }
 
@@ -18939,6 +18939,8 @@ $("imgRefWrap").addEventListener("click", (e) => {
 const IMG_ENGINES = {
   "moss-image": { steps: 25, cfg: 2.5, negative: true, maxSteps: 50, sampling: { sampler: "er_sde", scheduler: "simple", fixed: true },
     note: "MOSS-Image SFT (experimental): text only, 25 steps at CFG 2.5; use Qwen for reference edits." },
+  "ming-image": { steps: 12, cfg: 1, negative: false, maxSteps: 30, sampling: { sampler: "euler", scheduler: "simple", fixed: true },
+    note: "Describe the layout and put on-image text in quotation marks." },
   "qwen-image-2.1": {
     steps: 25, cfg: 1, negative: true, maxSteps: 50, sampling: { sampler: "euler", scheduler: "simple", fixed: true },
     note: "Qwen Image 2.1 · native INT8 · generation and editing with up to 10 references. Default: 25 steps, CFG 1, Euler / simple. Optional transparent PNG output. A negative prompt is available above CFG 1.",
@@ -19343,7 +19345,7 @@ $("imgSize").onchange = () => {
  * handler below also runs once at load, and a window on page load for a model
  * nobody chose would be noise. Anima and checkpoints run on files the person
  * names, so they are left to the Create check. */
-const IMG_CAP = { "moss-image": "moss-image", flux2: "coverArt", ideogram4: "imageIdeogram", zimage: "imageZImage", "zimage-base": "imageZImageBase", krea2: "imageKrea2" };
+const IMG_CAP = { "moss-image": "moss-image", "ming-image": "ming-image", flux2: "coverArt", ideogram4: "imageIdeogram", zimage: "imageZImage", "zimage-base": "imageZImageBase", krea2: "imageKrea2" };
 $("imgEngine").addEventListener("change", async (e) => {
   if (!e.isTrusted) return;
   const id = IMG_CAP[$("imgEngine").value];
@@ -19566,6 +19568,7 @@ $("imgGo").onclick = async () => {
           ...(!["qwen-image-2.1", "moss-image"].includes(effective) && imgLoraStack.length ? { loras: imgLoraStack.map((l) => ({ name: l.name, strength: l.strength })) } : {}),
         } : {}),
         ...(effective === "moss-image" ? { mossPreset: $("imgMossPreset").value || "standard", cfg: Number($("imgCfg").value) || 2.5, negative: $("imgNeg").value.trim(), sampler: imgMossRecipe().sampler, scheduler: imgMossRecipe().scheduler } : {}),
+        ...(effective === "ming-image" ? { transparent: $("imgMingTransparent").checked } : {}),
         ...(effective === "qwen-image-2.1" ? {
           refSizing: $("imgRefSizing").value, refResolution: 1024, transparent: $("imgTransparent").checked,
           cfg: Number($("imgCfg").value) || 1, negative: $("imgNeg").value.trim(), sampler: "euler", scheduler: "simple",
@@ -21478,6 +21481,7 @@ function ovImageIdea(prompt) {
       ...(!["qwen-image-2.1", "moss-image"].includes(effective) && imgLoraStack.length ? { loras: imgLoraStack.map((l) => ({ name: l.name, strength: l.strength })) } : {}),
     } : {}),
     ...(effective === "moss-image" ? { mossPreset: $("imgMossPreset").value || "standard", cfg: Number($("imgCfg").value) || 2.5, negative: $("imgNeg").value.trim(), sampler: imgMossRecipe().sampler, scheduler: imgMossRecipe().scheduler } : {}),
+    ...(effective === "ming-image" ? { transparent: $("imgMingTransparent").checked } : {}),
     ...(effective === "qwen-image-2.1" ? {
       refSizing: $("imgRefSizing").value, refResolution: 1024, transparent: $("imgTransparent").checked,
       cfg: Number($("imgCfg").value) || 1, negative: $("imgNeg").value.trim(), sampler: "euler", scheduler: "simple",
@@ -22790,6 +22794,7 @@ async function poll() {
     renderNow(s.current, (s.queue || []).length);
     renderQueue(s);
     renderList(s);
+    if (!$("songPanel").hidden) musicProduction.update(currentSong(), s.art);
     applyBatch(s);
     paintImgProgress(s);
     imgSeeFinished(s);

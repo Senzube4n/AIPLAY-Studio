@@ -1565,6 +1565,7 @@
         <span class="pv qwenpv"><span class="qdot" id="imgQwenDot" hidden><i></i></span><select id="imgEngine" class="sel2">
           <option value="qwen-image-2.1" selected data-cover="Qwen Image 2.1">Qwen Image 2.1: generation &amp; editing</option>
           <option value="moss-image" data-cover="MOSS-Image">MOSS-Image (experimental, text only)</option>
+          <option value="ming-image" data-cover="Ming Image 0.2 Design">Ming Image 0.2 Design (experimental)</option>
           <option value="flux2" data-cover="FLUX.2 klein: fast, Apache-2.0">FLUX.2 klein: fast, takes refs</option>
           <option value="zimage">Z-Image Turbo: 8 steps, Apache-2.0</option>
           <option value="zimage-base" data-cover="Z-Image base: 25 steps, Apache-2.0">Z-Image base: 25 steps, real negatives</option>
@@ -1664,6 +1665,8 @@
              checkpoint and Z-Image base. Z-Image TURBO is deliberately
              absent — it samples at cfg 1.0, where ComfyUI never evaluates
              the negative branch, so a box here would be a lie. -->
+        <label for="imgMingTransparent" data-engineonly="ming-image" hidden>background</label>
+        <span class="pv" data-engineonly="ming-image" hidden><label class="tog"><input id="imgMingTransparent" type="checkbox"> Transparent</label></span>
         <label for="imgCfg" data-engineonly="checkpoint zimage-base qwen-image-2.1 moss-image" hidden>cfg</label>
         <span class="pv" data-engineonly="checkpoint zimage-base qwen-image-2.1 moss-image" hidden><input id="imgCfg" type="range" min="1" max="15" step="0.5" value="1"><b id="imgCfgV">1</b></span>
 
@@ -2031,6 +2034,21 @@
         <button class="edtool" type="button" id="spEdit">✂ Edit</button>
         <button class="edtool" type="button" id="spReveal" title="Show in folder" aria-label="Show in folder">📁</button>
       </div>
+
+      <section class="sidesec" id="spProduction" aria-labelledby="spProductionTitle" hidden>
+        <div class="sidelab" id="spProductionTitle">Production</div>
+        <div class="chips">
+          <button class="btn2" type="button" id="spSeparate">Separate stems</button>
+          <span class="chip" id="spStemStatus" role="status" hidden></span>
+        </div>
+        <div class="chips" id="spStemDownloads" aria-label="Stem downloads" role="group" hidden></div>
+        <div class="chips" id="spScoreExports" aria-label="Score exports" role="group" hidden>
+          <a class="btn2" id="spScoreMidi" download>Download score MIDI</a>
+          <button class="btn2" type="button" id="spScoreProjectBtn">Send score to DAW</button>
+          <a class="btn2" id="spScoreProjectLink" target="_blank" rel="noopener" hidden>Open DAW project</a>
+          <span class="chip" id="spScoreProjectStatus" role="status" hidden></span>
+        </div>
+      </section>
 
       <!-- Extend. Replays the saved token trajectory up to the chosen point and
            carries on from there — no audio is read, so this works on anything
@@ -5041,7 +5059,9 @@
       <div class="stagehead"><h2>Chat</h2><span class="hint" id="chatHead">on this machine</span>
         <!-- The language model that answers. Filled from GET /api/chat/models:
              whatever ComfyUI can load that is able to generate text. -->
-        <label class="chat-model"><span class="hint">Model</span>
+        <label class="chat-model" id="chatAssistantChoice" hidden><span class="hint">Connection</span>
+          <select id="chatAssistant" class="sel2 sm"><option value="">Studio models</option></select></label>
+        <label class="chat-model" id="chatModelChoice"><span class="hint">Model</span>
           <select id="chatModel" class="sel2 sm" disabled><option value="">checking…</option></select></label></div>
       <!-- Three bands: a thin header, ONE scrolling conversation that owns the
            leftover height, and a dock that never scrolls away. The dock is
@@ -5049,7 +5069,7 @@
            to scroll to find is a Confirm button you press blind. -->
       <div class="chat-wrap">
         <div class="chat-bar">
-          <span class="hint">Runs on this machine. Nothing leaves it.</span>
+          <span class="hint" id="chatConnection">Connect an API key on the <a href="#" data-go="mcp">Agent</a> page.</span>
           <div class="chat-right">
             <label for="chatSessions" class="hint">Earlier</label>
             <select id="chatSessions" class="sel2 sm" disabled><option value="">new conversation</option></select>
@@ -5094,8 +5114,7 @@
 
           <div class="chat-foot">
             <p class="hint" id="chatVoiceNote" role="status" aria-live="polite" hidden></p>
-            <p class="hint" id="chatFoot">Everything runs on your own graphics card. Work starts when you
-              ask, with a warning and Cancel; deleting asks first.</p>
+            <p class="hint" id="chatFoot">Studio asks before deleting anything.</p>
             <span class="chat-keys">Enter sends &middot; Shift+Enter is a new line</span>
           </div>
         </div>

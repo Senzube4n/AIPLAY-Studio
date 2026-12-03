@@ -2794,7 +2794,7 @@ export const TOOLS = [
           description: "Up to 10 existing image names (including persona refs), called image 1, image 2 in this order. Qwen reference cost is unmeasured; FLUX.2 measured about 4 s per reference past the second. Missing or excess Qwen references are refused." },
         ref_sizing: { type: "string", enum: ["reference", "custom"], description: "Qwen only: reference (default) matches the resized first reference geometry; custom uses width/height and may shift an edit." },
         ref_resolution: { type: "integer", minimum: 0, maximum: 4096, description: "Qwen only: reference resize area target, default 1024; rounded up to 32. Zero keeps the source size, rounded to 32, and can need substantial memory." },
-        transparent: { type: "boolean", description: "Qwen only: request native RGBA transparency and preserve alpha in PNG output. Without it, references with transparency are flattened onto white." },
+        transparent: { type: "boolean", description: "Qwen Image 2.1 or Ming Image: request a transparent background and preserve PNG alpha. On Qwen, opaque requests flatten references onto white by default." },
         draft: { type: "boolean",
           description: "Qwen Image 2.1 only: FAST DRAFT. Viggle's turbo LoRA at 1.0, 5 steps on its own schedule, euler, CFG 1, "
             + "no negative. Measured about 3x quicker warm (3.1 s against 11.2 s at 1024; batch of 4 3.8x); a new prompt still "
@@ -2810,8 +2810,9 @@ export const TOOLS = [
         width: { type: "integer" },
         height: { type: "integer" },
         seed: { type: "integer" },
-        engine: { type: "string", enum: ["qwen-image-2.1", "moss-image", "flux2", "zimage", "zimage-base", "anima", "ideogram4", "krea2", "checkpoint"],
+        engine: { type: "string", enum: ["qwen-image-2.1", "moss-image", "ming-image", "flux2", "zimage", "zimage-base", "anima", "ideogram4", "krea2", "checkpoint"],
           description: "moss-image: experimental native MOSS-Image SFT text-to-image, Apache-2.0, 25 steps, CFG 2.5, er_sde/simple; no refs, personas, editing, transparency or Fast draft. Check moss_image_status. qwen-image-2.1: native INT8 Qwen Image 2.1, generation/editing, up to 10 refs, 25 steps at CFG 1, noncommercial research license. "
+            + "ming-image: experimental Ming Image 0.2 Design, MIT, text-to-image with optional transparent background and 12 steps by default. "
             + "flux2: FLUX.2 klein 4B, Apache-2.0, 4 steps, also takes ref_images. "
             + "zimage: Z-Image Turbo, Apache-2.0, 8 steps — photographic realism, faces, English and Chinese "
             + "prompts, and the cleanest commercial answer in the app; NO negative (distilled at cfg 1.0, so "
@@ -2857,7 +2858,7 @@ export const TOOLS = [
           description: "SD checkpoint schedule, default karras (also normal, simple, sgm_uniform, exponential, beta, ddim_uniform). Qwen 2.1 accepts only simple (its default)." },
         steps: { type: "integer",
           description: "Optional, and worth setting on a checkpoint. Omit and you get that engine's own "
-            + "default: 25 moss-image or qwen-image-2.1 (max 50), 4 flux2, 8 zimage, 25 zimage-base, 28 checkpoint (ideogram4 takes its steps from "
+            + "default: 25 moss-image or qwen-image-2.1 (max 50), 12 ming-image, 4 flux2, 8 zimage, 25 zimage-base, 28 checkpoint (ideogram4 takes its steps from "
             + "`quality` instead and ignores this). 4 is right for DISTILLED FLUX.2 klein and roughly six "
             + "times too few for an SDXL checkpoint, which wants about 20-30 — that mismatch is the reason "
             + "this parameter exists. Clamped by the route: 60 max on checkpoint, 50 on the two Z-Image "
@@ -3071,6 +3072,7 @@ export const TOOLS = [
       + "\"auto\" forgets the choice, so Studio picks from what is on this PC again. make_image still takes its own `engine` per picture. "
       + "qwen-image-2.1 supports references, 25 steps at CFG 1, and requires a compatible runtime and native files. "
       + "moss-image: experimental MOSS-Image SFT, text only; no references or editing. Check moss_image_status. "
+      + "ming-image: experimental MIT Ming Image 0.2 Design for artwork with text. "
       + "With no saved choice, covers use the recommended picture model on this PC, and none are queued while no picture model is there (studio_status `defaults`, key art.engine); a saved choice always wins. flux2: FLUX.2 klein, Apache-2.0, also takes references. "
       + "zimage / zimage-base: Z-Image, Apache-2.0, photographic; base honours a negative prompt. "
       + "anima: anime and illustration. "
@@ -3082,7 +3084,7 @@ export const TOOLS = [
       type: "object",
       required: ["engine"],
       properties: {
-        engine: { type: "string", enum: ["auto", "qwen-image-2.1", "moss-image", "flux2", "zimage", "zimage-base", "anima", "ideogram4", "krea2", "checkpoint"] },
+        engine: { type: "string", enum: ["auto", "qwen-image-2.1", "moss-image", "ming-image", "flux2", "zimage", "zimage-base", "anima", "ideogram4", "krea2", "checkpoint"] },
         checkpoint: { type: "string", description: "With engine \"checkpoint\": the file name to paint with (covers only; a picture's own file is picked per picture)." },
         use_for: { type: "string", enum: ["covers", "pictures", "both"],
           description: "covers (default): the engine that paints song covers. pictures: the Pictures screen's engine, used by make_image and music-video stills when they name none; kept even when its files are missing (make_image then says what to download). both." },

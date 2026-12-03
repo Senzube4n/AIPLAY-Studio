@@ -251,7 +251,7 @@ const pose = CATALOG.find((c) => c.id === "posePreprocess");
     !isPictureModel({ id: "__silent__" }) && !isPictureModel({}) && !isPictureModel(null));
   ok("...and `makes: \"picture\"` is what the nine real ones say",
     CATALOG.filter(isPictureModel).map((c) => c.id).join(",")
-      === "coverArt,imageIdeogram,imageZImage,moss-image,qwen-image-2.1,imageKrea2,imageZImageBase,imageAnima,imageSdxlTurbo",
+      === "coverArt,imageIdeogram,imageZImage,ming-image,moss-image,qwen-image-2.1,imageKrea2,imageZImageBase,imageAnima,imageSdxlTurbo",
     CATALOG.filter(isPictureModel).map((c) => c.id).join(", "));
 
   /* END TO END, through the code a newcomer actually meets. The planted row is

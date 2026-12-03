@@ -298,7 +298,10 @@ test("Melody & score: the name, three plain lines, a Stop, the hint, and an exam
 
 test("the refusal hooks, the stem-separation python row, and Voice only off until stems are ready", () => {
   assert.match(APP, /if \(r\.setup && typeof offerSetup === "function"\) offerSetup\(r\.setup, r\.error\);\n\s+humSay\(r\.error/, "humSendSource offers the setup, then says the sentence");
-  assert.match(APP, /body: JSON\.stringify\(\{ action: "run", file: decodeURIComponent\(st\.dataset\.stems\) \}\),\n\s+\}\)\.then\(\(r\) => r\.json\(\)\)\.then\(\(r\) => \{\n\s+if \(r\.error && r\.setup && typeof offerSetup === "function"\) offerSetup\(r\.setup, r\.error\);\n\s+else if \(r\.error\) alert\(r\.error\);/);
+  // The Library action and Production use the same stem request. Production's
+  // UI tests exercise the shared HTTP call and this gate pins the Library setup offer.
+  assert.match(APP, /import \{[^}]*\brequestStemSeparation\b[^}]*\} from ['"]\.\/music-production\.js['"]/);
+  assert.match(APP, /requestStemSeparation\(decodeURIComponent\(st\.dataset\.stems\)\)\.then\(\(r\) => \{\n\s+if \(r\.error && r\.setup && typeof offerSetup === "function"\) offerSetup\(r\.setup, r\.error\);\n\s+else if \(r\.error\) alert\(r\.error\);/);
   for (const re of [/id="qStemsPy" spellcheck="false" data-setup-python="stems"/, /id="btnStemsPy">Use<\/button>/,
     /id="btnSetupStems" data-setup-feature="stems">Set up stem separation<\/button>/, /id="qSetupStemsTorch" data-setup-torch="stems"/,
     /id="setupStemsNote" data-setup-note="stems"/, /id="stemsPyNote"/, /<label for="qStemsPy">stem separation python<\/label>/]) {

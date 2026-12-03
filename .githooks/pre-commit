@@ -73,6 +73,8 @@ node --check worker/model-disk.js || exit 1
 node --check web/full-player-score.js || exit 1
 node --check web/score-follow.js || exit 1
 node --check web/music-workbench.js || exit 1
+node --check web/music-production.js || exit 1
+node --test server/music-production-ui_test.js || exit 1
 node --check web/music-workflows.js || exit 1
 node --check web/daw-passages.js || exit 1
 node --check web/music-take-comparison.js || exit 1

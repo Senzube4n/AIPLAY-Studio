@@ -56,6 +56,15 @@ const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) =>
 /** The conversation this tab is in. Null until the server names one. */
 let SESSION = null;
 let SENDING = false;
+let CHAT_ASSISTANT = "";
+let CHAT_MODEL = null;
+let SESSION_COUNT = 0;
+let OPENING = false;
+let OPEN_REQUEST = 0;
+
+export function chatPath(assistant = CHAT_ASSISTANT) {
+  return assistant ? `/api/chat/assistant/${assistant}` : "/api/chat";
+}
 /** The in-flight stream, so Stop has something to pull on. */
 let STREAM = null;
 
@@ -571,8 +580,11 @@ function inFlight(on) {
   SENDING = on;
   const send = $("chatSend");
   const stop = $("chatStop");
-  if (send) send.disabled = on;
+  if (send) send.disabled = on || OPENING;
   if (stop) stop.hidden = !on;
+  $("chatAssistant").disabled = on;
+  $("chatNew").disabled = on;
+  $("chatSessions").disabled = on || SESSION_COUNT === 0;
 }
 
 /**
@@ -583,7 +595,7 @@ function inFlight(on) {
  * have parsed. Nothing else about the protocol differs.
  */
 async function send(message) {
-  if (SENDING || !String(message).trim()) return;
+  if (SENDING || OPENING || !String(message).trim()) return;
   inFlight(true);
   hideBusy();
   hideConfirm();
@@ -594,7 +606,7 @@ async function send(message) {
   const fresh = !SESSION;
   STREAM = new AbortController();
   try {
-    const r = await fetch("/api/chat", {
+    const r = await fetch(chatPath(), {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ message, session: SESSION }),
@@ -602,6 +614,8 @@ async function send(message) {
     });
     if (!r.ok) {
       const e = await r.json().catch(() => ({}));
+      const input = $("chatText");
+      if (CHAT_ASSISTANT && !input.value) { input.value = message; grow(); }
       throw new Error(e.error || `HTTP ${r.status}`);
     }
     const reader = r.body.getReader();
@@ -621,21 +635,20 @@ async function send(message) {
         }
       }
     }
-    if (fresh) loadSessions();
   } catch (e) {
     clearPhase();
     /* STOP IS HONEST. Aborting the read closes this page's ear; it does not
      * reach into the graphics card and take back a render that already began.
      * Saying so is the difference between a stop button and a lie. */
     if (e?.name === "AbortError") {
-      row("note", "Stopped listening. Anything already started on the graphics card keeps going &mdash; "
-        + "the Engine tab shows it.");
+      row("note", CHAT_ASSISTANT ? "Stopping assistant." : "Check Engine for jobs already started.");
     } else {
       row("fail", `<b>That did not work.</b> ${esc(e.message || e)}`);
     }
   } finally {
     STREAM = null;
     inFlight(false);
+    if (fresh && SESSION) loadSessions();
     scroll();
   }
 }
@@ -649,26 +662,38 @@ async function send(message) {
 async function loadSessions() {
   const sel = $("chatSessions");
   if (!sel) return;
+  const endpoint = chatPath();
   try {
-    const d = await (await fetch("/api/chat/sessions?limit=30")).json();
+    const d = await (await fetch(`${endpoint}/sessions?limit=30`)).json();
+    if (endpoint !== chatPath()) return;
     const rows = d.sessions || [];
+    SESSION_COUNT = rows.length;
     sel.innerHTML = `<option value="">new conversation</option>`
       + rows.map((s) => `<option value="${esc(s.id)}">${esc(s.opened_with || s.id)}</option>`).join("");
-    sel.disabled = rows.length === 0;
+    sel.disabled = SENDING || SESSION_COUNT === 0;
     if (SESSION) sel.value = SESSION;
-  } catch { sel.disabled = true; }
+  } catch {
+    if (endpoint === chatPath()) { SESSION_COUNT = 0; sel.disabled = true; }
+  }
 }
 
 async function openSession(id) {
   const el = log();
-  if (!el) return;
+  if (!el || SENDING) return;
+  const request = ++OPEN_REQUEST;
+  OPENING = !!id;
+  inFlight(false);
   el.innerHTML = "";
   clearPhase(); hideConfirm(); hideBusy();
   rawEl = null; toolEl = null;
   SESSION = id || null;
   if (!id) { greet(); return; }
   try {
-    const d = await (await fetch(`/api/chat/sessions?id=${encodeURIComponent(id)}`)).json();
+    const response = await fetch(`${chatPath()}/sessions?id=${encodeURIComponent(id)}`);
+    if (request !== OPEN_REQUEST) return;
+    if (!response.ok) throw new Error("Cannot read the conversation.");
+    const d = await response.json();
+    if (request !== OPEN_REQUEST) return;
     for (const t of d.turns || []) {
       if (t.role === "user") row("me", esc(t.text));
       else if (t.role !== "event") continue;
@@ -676,7 +701,15 @@ async function openSession(id) {
       else if (t.type === "tool_call") { toolEl = toolCard(t); if (toolEl) toolEl.open = false; toolEl = null; }
       else if (t.type === "busy") row("note", esc(t.text));
     }
-  } catch { row("fail", "That conversation could not be read back."); }
+  } catch {
+    if (request === OPEN_REQUEST) {
+      SESSION = null;
+      $("chatSessions").value = "";
+      row("fail", "That conversation could not be read back.");
+    }
+  } finally {
+    if (request === OPEN_REQUEST) { OPENING = false; inFlight(false); }
+  }
   scroll();
 }
 
@@ -721,6 +754,11 @@ function greet() {
   if (!el) return;
   const d = document.createElement("div");
   d.className = "chat-row chat-empty";
+  if (CHAT_ASSISTANT) {
+    d.innerHTML = "<h3>What are you working on?</h3>";
+    el.appendChild(d);
+    return;
+  }
   d.innerHTML =
     `<h3>What do you want to make?</h3>`
     + `<p>A language model (a local one on this machine, or a cloud API connected on the Agent page) can work the Studio for you. It reads what you already `
@@ -840,9 +878,29 @@ async function loadModels() {
   if (!sel) return;
   let d;
   try { d = await (await fetch("/api/chat/models")).json(); } catch { d = null; }
-  const cur = fillModelMenu(sel, d, "Put a Qwen3 (or Gemma) text encoder in models/text_encoders, or connect an API on the Agent page");
+  CHAT_MODEL = fillModelMenu(sel, d, "Put a Qwen3 (or Gemma) text encoder in models/text_encoders, or connect an API on the Agent page");
+  if (d) {
+    const choices = d.assistants || [];
+    const assistant = $("chatAssistant");
+    const current = CHAT_ASSISTANT;
+    assistant.innerHTML = '<option value="">Studio models</option>'
+      + choices.map((choice) => `<option value="${esc(choice.file.slice(4))}">${esc(choice.label)}</option>`).join("");
+    assistant.value = current;
+    $("chatAssistantChoice").hidden = choices.length === 0;
+  }
+  paintChatConnection();
+}
+
+function paintChatConnection() {
+  $("chatModelChoice").hidden = !!CHAT_ASSISTANT;
   const head = $("chatHead");
-  if (head) head.textContent = cur?.api ? `via ${cur.label.split(" · ")[0]}` : "on this machine";
+  head.hidden = !!CHAT_ASSISTANT;
+  head.textContent = CHAT_MODEL?.api ? `via ${CHAT_MODEL.label.split(" · ")[0]}` : "on this machine";
+  $("chatFoot").hidden = !!CHAT_ASSISTANT;
+  $("chatText").placeholder = CHAT_ASSISTANT ? "Message the assistant…" : "Tell me what to make…";
+  const connection = $("chatConnection");
+  if (CHAT_ASSISTANT) connection.textContent = `Messages use your installed ${CHAT_ASSISTANT === "codex" ? "Codex" : "Claude Code"} sign-in.`;
+  else connection.innerHTML = 'Connect ChatGPT, Claude or Gemini on the <a href="#" data-go="mcp">Agent</a> page.';
 }
 
 function init() {
@@ -852,6 +910,15 @@ function init() {
   greet();
   loadSessions();
   loadModels();
+  $("chatAssistant").addEventListener("change", (e) => {
+    if (SENDING) return;
+    CHAT_ASSISTANT = e.target.value;
+    SESSION_COUNT = 0;
+    $("chatSessions").replaceChildren();
+    paintChatConnection();
+    openSession("");
+    loadSessions();
+  });
   $("chatModel")?.addEventListener("focus", () => { if ($("chatModel").disabled) loadModels(); });
   $("chatModel")?.addEventListener("change", async (e) => {
     const sel = e.target;
@@ -868,6 +935,7 @@ function init() {
 
   $("chatForm").addEventListener("submit", (e) => {
     e.preventDefault();
+    if (SENDING || OPENING) return;
     const t = $("chatText");
     const v = t.value;
     t.value = "";
