@@ -26,6 +26,17 @@ export function mountProductionAssistant({ slug, segment, shot, projectTitle, re
           <button type="button" class="edtool sm" data-pa="check" hidden>Check connections</button>
         </div>
         <p class="hint" data-pa="account"></p>
+        <div data-pa="sourceGroup" hidden>
+          <div class="framepick">
+            <button type="button" class="edtool sm" data-pa="sources" title="Review hands, wardrobe and prop continuity before rendering.">Check source images</button>
+            <span class="hint" data-pa="sourceInfo"></span>
+          </div>
+          <span class="chip" role="status" data-pa="sourceStatus" hidden></span>
+          <section class="pa-answer" data-pa="sourceResult" aria-label="Source image review" hidden>
+            <b>Source image review</b><p class="hint" data-pa="sourceFrames" hidden></p>
+            <p data-pa="sourceReply"></p><div data-pa="sourceFindings" hidden></div>
+          </section>
+        </div>
         <textarea class="wprompt" rows="3" maxlength="4000" aria-label="Ask about this shot" data-pa="message" placeholder="What does this shot need?"></textarea>
         <div class="framepick">
           <button class="btn2" type="submit" data-pa="send">Ask</button>
@@ -58,17 +69,21 @@ export function mountProductionAssistant({ slug, segment, shot, projectTitle, re
       (context.engine ? " · " + context.engine : "");
     const castSheet = context.boardId && context.refs?.some(ref => ref.kind === "character" && ref.file);
     ui.visual.hidden = !(context.clipFile || take?.file || context.boardImage || context.opensOn || castSheet);
+    ui.sourceGroup.hidden = !(context.opensOn || context.refsSent);
     if (ui.visual.hidden) ui.effort.value = "off";
   }
-  function findings(list = []) {
-    const rows = [...new Set(list.map(f => [f?.name, f?.why].filter(Boolean).join(" · ")).filter(Boolean))];
-    ui.findings.hidden = !rows.length;
-    ui.findings.replaceChildren();
+  function findings(list = [], container = ui.findings, title = "Reference findings") {
+    const rows = [...new Set(list.filter(Boolean).map(f => {
+      const label = container === ui.sourceFindings ? [f.kind, f.certainty].filter(Boolean).join(", ") : "";
+      return [f.name, label, f.why].filter(Boolean).join(" · ");
+    }).filter(Boolean))];
+    container.hidden = !rows.length;
+    container.replaceChildren();
     if (!rows.length) return;
     const heading = doc.createElement("b"), ul = doc.createElement("ul");
-    heading.textContent = "Reference findings";
+    heading.textContent = title;
     for (const text of rows) { const li = doc.createElement("li"); li.textContent = text; ul.append(li); }
-    ui.findings.append(heading, ul);
+    container.append(heading, ul);
   }
   function controls() {
     const busy = !!work, withDraft = !!pending, provider = ui.provider.value;
@@ -78,6 +93,9 @@ export function mountProductionAssistant({ slug, segment, shot, projectTitle, re
     ui.send.disabled = busy || !!lookup || !installed?.has(provider) || !ui.message.value.trim() || (withDraft && !revising);
     ui.send.textContent = revising ? "Review changes" : "Ask";
     ui.stop.hidden = work?.kind !== "ask";
+    const checkingSources = work?.kind === "sources";
+    ui.sources.disabled = !checkingSources && (busy || !!lookup || !installed?.has(provider));
+    ui.sources.textContent = checkingSources ? "Stop source check" : "Check source images";
     ui.check.hidden = installed?.size === 2 || busy || withDraft || !!lookup;
     ui.check.disabled = !!lookup;
     ui.card.hidden = !withDraft;
@@ -85,6 +103,7 @@ export function mountProductionAssistant({ slug, segment, shot, projectTitle, re
     ui.revise.disabled = ui.discard.disabled = busy;
     ui.revise.textContent = revising ? "Cancel changes" : "Revise";
     const label = providers[provider] || "the assistant";
+    ui.sourceInfo.textContent = "Sends up to three render guides to " + label + ".";
     ui.account.textContent = ui.effort.value === "off" ? "Uses your signed-in " + label + " account." :
       "Sends " + (ui.effort.value === "quick" ? "one still" : "up to three stills") +
       " to your signed-in " + label + " account for visual review.";
@@ -144,13 +163,16 @@ export function mountProductionAssistant({ slug, segment, shot, projectTitle, re
     }
     controls();
   }
-  function evidence(review) {
-    const frames = (review?.frames || []).slice(0, 3).map((frame, i) => {
+  function evidence(review, target = ui.frames, reply = "") {
+    const supplied = review?.frames || [];
+    const frames = (target === ui.frames ? supplied.slice(0, 3) : supplied).map((frame, i) => {
       const label = String(frame.label || "");
-      const name = label && !/[\\/]/.test(label) ? label : "Still " + (i + 1);
+      const name = label && (target !== ui.frames || !/[\\/]/.test(label)) ? label : "Still " + (i + 1);
       return name + (Number.isFinite(frame.time) ? " (" + frame.time.toFixed(1) + " s)" : "");
     });
-    setText(ui.frames, [frames.length ? "Reviewed: " + frames.join(", ") : "", review?.message].filter(Boolean).join(" · "));
+    const count = target === ui.sourceFrames && review?.total > frames.length ? " " + frames.length + " of " + review.total : "";
+    const message = review?.message === reply ? "" : review?.message;
+    setText(target, [frames.length ? "Reviewed" + count + ": " + frames.join(", ") : "", message].filter(Boolean).join(" · "));
   }
   function start(kind) {
     const task = { kind, controller: new AbortController() };
@@ -160,8 +182,34 @@ export function mountProductionAssistant({ slug, segment, shot, projectTitle, re
   const current = task => live() && work === task && !task.controller.signal.aborted;
   function end(task) { if (work === task) { work = null; controls(); } }
   function stop() {
-    if (work?.kind !== "ask") return;
-    work.controller.abort(); work = null; controls(); notice("Request stopped");
+    if (!work || !["ask", "sources"].includes(work.kind)) return;
+    const isSourceCheck = work.kind === "sources";
+    work.controller.abort(); work = null; controls();
+    if (isSourceCheck) sourceNotice("Source check stopped");
+    else notice("Request stopped");
+  }
+  function sourceNotice(text, tone = "") {
+    ui.sourceStatus.className = "chip " + tone;
+    setText(ui.sourceStatus, text);
+  }
+  async function checkSources() {
+    if (!live() || ui.sourceGroup.hidden || ui.sources.disabled) return;
+    if (work?.kind === "sources") { stop(); return; }
+    const task = start("sources"), provider = ui.provider.value;
+    ui.sourceResult.hidden = true;
+    sourceNotice("Checking source images…", "busy");
+    try {
+      const data = await call("/check-sources", { slug, segment, provider }, task.controller.signal);
+      if (!current(task)) return;
+      setText(ui.sourceReply, data.reply);
+      evidence(data.review, ui.sourceFrames, data.reply);
+      findings(data.findings, ui.sourceFindings, "Findings");
+      ui.sourceResult.hidden = false;
+      if (data.review?.frames?.length) sourceNotice("Source review ready", "ok");
+      else sourceNotice("No guides reviewed", "warn");
+    } catch (error) {
+      if (current(task)) sourceNotice(error.message, "err");
+    } finally { end(task); }
   }
   async function ask(event) {
     event.preventDefault();
@@ -229,6 +277,7 @@ export function mountProductionAssistant({ slug, segment, shot, projectTitle, re
   ui.form.addEventListener("submit", ask);
   ui.stop.addEventListener("click", stop);
   ui.check.addEventListener("click", check);
+  ui.sources.addEventListener("click", checkSources);
   ui.approve.addEventListener("click", () => decide("approve"));
   ui.discard.addEventListener("click", () => decide("discard"));
   ui.revise.addEventListener("click", () => {
@@ -251,6 +300,8 @@ export function mountProductionAssistant({ slug, segment, shot, projectTitle, re
   return {
     element,
     update(next, invalidate = false) {
+      if (work?.kind === "sources") stop();
+      ui.sourceResult.hidden = true; sourceNotice("");
       context = next; scope(); findings(next.refsMissing);
       if (invalidate) {
         work?.controller.abort(); work = null; card(null); ui.message.value = "";

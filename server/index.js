@@ -2531,6 +2531,7 @@ const mvRoutes = createMvRoutes({
 
 const productionAssistant = createProductionAssistantRoutes({
   config, json, readBody, sameOriginLocalJson, clipDir: CLIP_DIR, assetsDir: mvAssetsDir,
+  sourceReviewUnavailable: () => assignedTo("video") ? "Source images for the active custom Video workflow cannot be determined here." : null,
   actions: createProductionShotActions({
     localRenderStatus(engine, { steps, usesReferences } = {}) {
       if (config.musicOnly || config.remoteOnly || config.cloudOnly || cpuOnlyEngine()) {

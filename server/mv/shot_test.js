@@ -437,7 +437,8 @@ ok("generate.js does not keep its own copy of the resolution",
   /resolveShot\(doc, seg\.id/.test(GEN) && !/function clipPrompt/.test(GEN),
   "a second copy is how the prompt and the pictures drift apart");
 ok("...and stages exactly the list the resolver returned, in that order",
-  /for \(const r of plan\.refs\) refImages\.push/.test(GEN),
+  /const \{ imageGuides \} = plan/.test(GEN)
+    && /for \(const file of imageGuides\.references\) refImages\.push\(await stageForComfy\(slug, file\)\)/.test(GEN),
   "the <Picture N> numbering is only true if this loop is the one that stages");
 ok("...and records the prompt and the references ON THE TAKE, not only on the row",
   /prompt,\s*\n\s*promptSource: plan\.promptSource,\s*\n\s*refs: plan\.refs\.map/.test(GEN),

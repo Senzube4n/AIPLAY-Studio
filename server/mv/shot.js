@@ -334,6 +334,13 @@ export function resolveShot(doc, segmentId, opts = {}) {
     ? board.shotFrames.slice(0, 6) : null;
   const opensOn = keyframes ? keyframes[0] : (!useRefs && board?.imageFile) ? board.imageFile : null;
   const guideMode = keyframes ? "beats" : opensOn ? "loop" : "none";
+  // H3 accepts the endpoints on this path. Only LTX samples the waypoints.
+  const imageGuides = {
+    references: useRefs ? [...refs.map(ref => ref.file), ...(boardRefIndex >= 0 ? [board.imageFile] : [])] : [],
+    opening: opensOn,
+    waypoints: engine === "ltx" && keyframes ? keyframes.slice(1, -1) : [],
+    closing: keyframes ? keyframes[keyframes.length - 1] : null,
+  };
 
   /* ⚠ RESOLVED IS NOT THE SAME AS SENT, AND THE DIFFERENCE IS A LIVE DEFECT.
    *
@@ -414,7 +421,7 @@ export function resolveShot(doc, segmentId, opts = {}) {
 
     engineMode: mode, useRefs, engine,
     songUnder, songLine,
-    boardRefIndex, opensOn, guideMode,
+    boardRefIndex, opensOn, guideMode, imageGuides,
     keyframes: keyframes ? keyframes.length : 0,
 
     computedPrompt,

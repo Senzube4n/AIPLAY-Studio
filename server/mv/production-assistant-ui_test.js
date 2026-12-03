@@ -157,3 +157,74 @@ test("a reference-only anatomy check offers the same sources the server can samp
   f.update({ scene: 2, opensOn: "night-bus.png" });
   assert.equal(f.ui.visual.hidden, false);
 });
+
+const guidedShot = { scene: 1, opensOn: "board-open.png", refsMissing: [] };
+const sourceReview = { reply: "The gloves change between the opening and closing guides.", proposal: null,
+  findings: [{ name: "Closing guide", kind: "wardrobe", certainty: "visible", why: "Both gloves are gone." },
+    { name: "Opening guide", kind: "anatomy", certainty: "uncertain", why: "The left wrist is cropped." }],
+  review: { mode: "sources", total: 4, frames: [{ label: "Opening guide" }, { label: "Middle guide / Picture 2" }, { label: "Closing guide" }] } };
+
+test("source check sends only the selected binding and provider before a take exists", async () => {
+  const f = fixture(() => response(sourceReview), { shot: guidedShot });
+  await f.open();
+  assert.equal(f.ui.sourceGroup.hidden, false);
+  assert.equal(f.ui.send.disabled, true);
+  f.ui.provider.value = "claude"; f.ui.provider.fire("change");
+  assert.match(f.ui.sourceInfo.textContent, /three render guides to Claude Code/);
+  assert.deepEqual(f.calls.map(x => x.route), ["providers"]);
+  await f.ui.sources.fire("click");
+  assert.deepEqual(f.calls[1].body, { slug: "my-film", segment: "s1", provider: "claude" });
+  assert.deepEqual(f.calls.map(x => x.route), ["providers", "check-sources"]);
+  assert.equal(f.ui.sourceReply.textContent, sourceReview.reply);
+  assert.match(f.ui.sourceFrames.textContent, /3 of 4.*Opening guide, Middle guide \/ Picture 2, Closing guide/);
+  assert.match(f.ui.sourceFindings.allText(), /Closing guide · wardrobe, visible · Both gloves are gone/);
+  assert.match(f.ui.sourceFindings.allText(), /Opening guide · anatomy, uncertain/);
+  assert.equal(f.ui.card.hidden, true);
+});
+
+test("source results leave the original proposal, assistant reply, and editable revision intact", async () => {
+  const f = fixture(route => response(route === "ask" ? answer(render)
+    : route === "check-sources" ? { ...sourceReview, proposal: { ...render, id: "ignore" } }
+    : { ok: true, status: "discarded" }), { shot: { ...shot, refsSent: true } });
+  await f.open(); await f.ask("Propose a render.");
+  f.ui.revise.fire("click");
+  f.ui.message.value = "Keep the original framing."; f.ui.message.fire("input");
+  await f.ui.sources.fire("click");
+  assert.equal(f.ui.sourceGroup.hidden, false);
+  assert.equal(f.ui.reply.textContent, answer().reply);
+  assert.equal(f.ui.message.value, "Keep the original framing.");
+  assert.equal(f.ui.send.textContent, "Review changes");
+  assert.equal(f.ui.approve.disabled, true);
+  assert.equal(f.ui.card.hidden, false);
+  assert.deepEqual(f.calls.map(x => x.route), ["providers", "ask", "check-sources"]);
+  await f.ui.discard.fire("click");
+  assert.equal(f.calls.at(-1).body.id, render.id);
+});
+
+test("stopping, changing shots and editing the shot cancel outstanding source checks", async () => {
+  for (const change of ["stop", "edit", "leave"]) {
+    const done = deferred(), f = fixture(() => done.promise, { shot: guidedShot });
+    await f.open();
+    const check = f.ui.sources.fire("click");
+    assert.equal(f.ui.sources.textContent, "Stop source check");
+    if (change === "stop") await f.ui.sources.fire("click");
+    if (change === "edit") f.update({ scene: 2, clipFile: "only-a-take.mp4", refs: [{ file: "planning.png" }] }, true);
+    if (change === "leave") { f.stale(); f.destroy(); }
+    assert.equal(f.calls[1].signal.aborted, true);
+    done.resolve(response(sourceReview)); await check;
+    assert.equal(f.ui.sourceResult.hidden, true);
+    assert.equal(f.calls.length, 2);
+    if (change === "edit") assert.equal(f.ui.sourceGroup.hidden, true);
+  }
+});
+
+test("a missing configured guide explains the unavailable check", async () => {
+  const explanation = "The saved guide could not be opened.";
+  const f = fixture(() => response({ reply: explanation, findings: [], proposal: null,
+    review: { mode: "sources", frames: [], message: explanation, total: 1 } }), { shot: guidedShot });
+  await f.open(); await f.ui.sources.fire("click");
+  assert.equal(f.ui.sourceReply.textContent, explanation);
+  assert.equal(f.ui.sourceFrames.hidden, true);
+  assert.equal(f.ui.sourceFindings.hidden, true);
+  assert.equal(f.ui.sourceStatus.textContent, "No guides reviewed");
+});

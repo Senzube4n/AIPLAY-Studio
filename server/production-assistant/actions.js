@@ -113,13 +113,15 @@ function editValues(doc, segment, shot) {
 
 function renderValues(doc, shot, action) {
   const { engine, prompt, promptSource } = shot;
-  const { width, height } = videoSizeFor(engine, ...renderSizeOf(doc.brief));
+  const loop = action.loop !== false && shot.guideMode === "loop";
+  const onePass = Boolean(shot.imageGuides.closing || loop || doc.brief.baseScale === "full");
+  const { width, height } = videoSizeFor(engine, ...renderSizeOf(doc.brief), { onePass });
   return {
     engine, width, height, prompt, promptSource,
     durationSec: Math.min(Math.max(shot.durationSec, 1), MV_CLIP_CEILING_SEC),
     ...(engine === "h3" && { steps: clipStepsFor(doc.brief, { refs: shot.useRefs }) }),
     seed: action.seed,
-    loop: action.loop !== false && shot.guideMode === "loop",
+    loop,
     guideMode: action.loop === false && shot.guideMode === "loop" ? "open-only" : shot.guideMode,
     refs: shot.refsSent ? shot.refNames : [],
     missingRefs: missingReferences(shot),
@@ -130,6 +132,23 @@ const cutText = text => typeof text === "string" ? text.slice(0, MAX_PROMPT) : n
 
 function takeContext(take) {
   return { number: take.n, engine: take.engine, seed: take.seed, prompt: cutText(take.prompt), evidence: take.evidence };
+}
+
+function conditioningSources(shot) {
+  if (shot.blocked) return [];
+  const { references, opening, waypoints, closing } = shot.imageGuides;
+  if (references.length) {
+    return references.map((file, i) => ({
+      file,
+      label: `Picture ${i + 1} · ${i === shot.boardRefIndex ? "Storyboard composition" : shot.refNames[i]}`,
+      role: i === shot.boardRefIndex ? "composition" : "reference",
+    }));
+  }
+  return [
+    ...(opening ? [{ file: opening, label: closing ? "Opening frame" : "Opening and loop closing frame", role: "opening" }] : []),
+    ...waypoints.map((file, i) => ({ file, label: `Waypoint ${i + 1}`, role: "waypoint" })),
+    ...(closing ? [{ file: closing, label: "Closing frame", role: "closing" }] : []),
+  ];
 }
 
 function shotContext(doc, segment, shot, renderReadiness) {
@@ -195,6 +214,7 @@ export function createProductionShotActions({
     return {
       slug, segmentId, revision: revisionOf(doc),
       context: shotContext(doc, segment, shot, readiness(doc, shot)),
+      sourceImages: conditioningSources(shot),
       visual: {
         takes: shot.takes.filter(take => typeof take.file === "string").map(take => {
           const durationSeconds = clip?.takes?.[take.n - 1]?.durationSeconds;
