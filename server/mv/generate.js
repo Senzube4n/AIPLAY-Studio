@@ -857,11 +857,11 @@ export async function generateClip(deps, slug, {
   /* Staging is the one impure step and it stays here. IN ORDER: `<Picture 3>`
    * in the prompt is the third file in this array by construction, which is
    * what the legend promises and what used to be true only by coincidence. */
+  const { imageGuides } = plan;
   const refImages = [];
-  for (const r of plan.refs) refImages.push(await stageForComfy(slug, r.file));
+  for (const file of imageGuides.references) refImages.push(await stageForComfy(slug, file));
   const refNames = plan.refNames;
-  const { engine, useRefs, boardRefIndex } = plan;
-  if (boardRefIndex >= 0) refImages.push(await stageForComfy(slug, board.imageFile));
+  const { engine, useRefs } = plan;
 
   const usedSeed = Number.isFinite(seed) ? Number(seed) : rollSeed();
   const prompt = plan.prompt;
@@ -876,14 +876,9 @@ export async function generateClip(deps, slug, {
    *
    * Four waypoints max, and the engine's own measurement is why: denser guides
    * ("27 guides over 121 frames") collapse the clip into a crossfade of stills. */
-  const keyframes = (!useRefs && Array.isArray(board?.shotFrames) && board.shotFrames.length >= 2)
-    ? await Promise.all(board.shotFrames.slice(0, 6).map((f) => stageForComfy(slug, f)))
-    : null;
-  const boardFrame = keyframes ? keyframes[0]
-    : (!useRefs && board?.imageFile) ? await stageForComfy(slug, board.imageFile)
-    : undefined;
-  const lastFrame = keyframes ? keyframes[keyframes.length - 1] : undefined;
-  const midFrames = keyframes ? keyframes.slice(1, -1).slice(0, 4) : undefined;
+  const boardFrame = imageGuides.opening ? await stageForComfy(slug, imageGuides.opening) : undefined;
+  const midFrames = await Promise.all(imageGuides.waypoints.map(file => stageForComfy(slug, file)));
+  const lastFrame = imageGuides.closing ? await stageForComfy(slug, imageGuides.closing) : undefined;
   /* A ONE-BEAT BOARD STILL GETS PINNED, by closing on the frame it opened on.
    *
    * MEASURED over the 24-scene sub-rosa re-render: 19 scenes had two beats and
@@ -1080,7 +1075,7 @@ export async function generateClip(deps, slug, {
                         * reason the seed and the engine are: without it, "why does
                         * scene 4 hold its face and scene 9 not" has no answer on
                         * disk. null is a real answer — it means text only. */
-                       openedOn: boardFrame ? board.imageFile : null,
+                       openedOn: imageGuides.opening,
                        /* ⚠ THE EVIDENCE, PER TAKE — and this is the whole reason
                         * the take strip is worth keeping.
                         *
@@ -1126,15 +1121,15 @@ export async function generateClip(deps, slug, {
       refreshBoardStale(doc2.boards?.find((x) => x.id === board?.id) ?? null);
       row.prompt = prompt;
       row.engine = engine;
-      row.openedOn = boardFrame ? board.imageFile : null;
+      row.openedOn = imageGuides.opening;
       /* How many pictures actually steered this clip. 1 is the weak path, 2+ is
        * the guided one — and knowing which is the difference between "the face
        * drifted" and "the face drifted AND nothing was pinning it". */
-      row.guidedBy = keyframes ? keyframes.length : (boardFrame ? 1 : 0);
+      row.guidedBy = Number(Boolean(boardFrame)) + midFrames.length + Number(Boolean(lastFrame));
       /* A looped single beat is pinned at BOTH ends by one picture — guided, but
        * from one source. Recorded distinctly so "why does this one breathe rather
        * than travel" has an answer that is not guesswork. */
-      row.guideMode = keyframes ? "beats" : loop ? "loop" : boardFrame ? "open-only" : "none";
+      row.guideMode = lastFrame ? "beats" : loop ? "loop" : boardFrame ? "open-only" : "none";
       row.durationSeconds = seg2?.durationSec ?? null;
       /* ⚠ THE SILENT DROP GETS SAID OUT LOUD, at the only moment anybody is
        * looking. A reference that resolved to nothing is not an error — you can

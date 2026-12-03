@@ -52,6 +52,46 @@ test("selected context exposes reference readiness and keeps media handles separ
   await assert.rejects(actions.inspect({ ...target, segmentId: "0" }), { status: 404 });
 });
 
+test("source review lists the same assigned guides as the built-in shot renderer", async () => {
+  const target = await fixture("Inspect the render sources");
+  const actions = createProductionShotActions({ localRenderStatus: () => ({ ready: true }), submitRender() {} });
+  const names = async () => (await actions.inspect(target)).sourceImages.map(({ file, label }) => ({ file, label }));
+  assert.deepEqual(await names(), [{ file: "private-board.png", label: "Opening and loop closing frame" }]);
+
+  const frames = ["opening.png", "middle-a.png", "middle-b.png", "closing.png"];
+  await updateProject(target.slug, doc => { doc.brief.qualityMode = "budget"; doc.boards[0].shotFrames = frames; });
+  assert.deepEqual((await names()).map(({ file }) => file), frames);
+  const { resolveShot } = await import("../mv/shot.js");
+  const { videoGraph } = await import("../workflow.js");
+  async function attached() {
+    const shot = resolveShot(await readProject(target.slug), target.segmentId);
+    const { opening, closing, waypoints, references } = shot.imageGuides;
+    const graph = videoGraph({ engine: shot.engine, prompt: shot.prompt, seed: 1, seconds: 4, width: 864, height: 480,
+      firstFrame: opening, lastFrame: closing, midFrames: waypoints, refImages: references });
+    return Object.values(graph).filter(node => node.class_type === "LoadImage").map(node => node.inputs.image).sort();
+  }
+  assert.deepEqual(await attached(), [...frames].sort());
+  const render = await actions.propose(await actions.inspect(target), { kind: "render", seed: 1 });
+  assert.deepEqual([render.after.width, render.after.height], [864, 480]);
+
+  await updateProject(target.slug, doc => {
+    doc.brief.videoEngine = "h3";
+    doc.brief.castRefs = false;
+  });
+  assert.deepEqual((await names()).map(({ file }) => file), ["opening.png", "closing.png"]);
+  assert.deepEqual(await attached(), ["closing.png", "opening.png"]);
+
+  await updateProject(target.slug, doc => {
+    doc.brief.castRefs = true;
+    doc.brief.boardRef = true;
+  });
+  assert.deepEqual(await names(), [{ file: "private-harper-sheet.png", label: "Picture 1 · Harper" },
+    { file: "private-board.png", label: "Picture 2 · Storyboard composition" }]);
+  assert.deepEqual(await attached(), ["private-board.png", "private-harper-sheet.png"]);
+  await updateProject(target.slug, doc => { doc.segments[0].mode = "skip"; });
+  assert.deepEqual(await names(), []);
+});
+
 test("proposal previews exact selected-shot prompt and refs, then applies through the MV store", async () => {
   const target = await fixture("Approve one shot edit");
   const actions = createProductionShotActions();

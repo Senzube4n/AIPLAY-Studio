@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
@@ -12,8 +12,8 @@ const declared = { name: "Lead", kind: "character", why: "Missing sheet" };
 
 async function fixture(t) {
   const dir = await mkdtemp(path.join(os.tmpdir(), "studio-production-assistant-"));
-  const calls = { asks: [], sources: [], extractions: [], proposals: [], approvals: [] };
-  let time = Date.now(), response, failApply = false, forceVisualError = false;
+  const calls = { asks: [], sources: [], extractions: [], proposals: [], approvals: [], discover: 0 };
+  let time = Date.now(), response, failApply = false, forceVisualError = false, sourceImages = [], custom = false;
   const config = { paths: { appData: dir } };
   const routes = createProductionAssistantRoutes({
     config,
@@ -26,7 +26,11 @@ async function fixture(t) {
     sameOriginLocalJson: req => req.headers["content-type"] === "application/json",
     clipDir: path.join(dir, "clips"),
     assetsDir: slug => path.join(dir, slug, "assets"),
-    discover: async () => ({ codex: { command: "codex" }, claude: { command: "claude" } }),
+    discover: async () => {
+      calls.discover++;
+      return { codex: { command: "codex" }, claude: { command: "claude" } };
+    },
+    sourceReviewUnavailable: () => custom ? "Custom workflow sources cannot be determined." : null,
     now: () => time,
     findSource(options) { calls.sources.push(options); return { file: "internal-only", kind: "clip" }; },
     extract(options) {
@@ -50,7 +54,7 @@ async function fixture(t) {
     },
     actions: {
       async inspect({ slug, segmentId }) {
-        return { slug, segmentId, revision: "saved-1", context: { durationSec: 6, missingRefs: [declared] }, visual: {
+        return { slug, segmentId, revision: "saved-1", sourceImages, context: { durationSec: 6, missingRefs: [declared] }, visual: {
           currentFile: "current.mp4", takes: [
             { file: "current.mp4" }, { file: "older.mp4", number: 1, prompt: "Old take evidence." },
           ], boardImage: "board.png",
@@ -83,6 +87,13 @@ async function fixture(t) {
     return { status: res.status, data: await res.json() };
   }
   return { calls, send, passTime(ms) { time += ms; }, respond(text) { response = text; },
+    async setSources(rows, files) {
+      sourceImages = rows;
+      const assets = path.join(dir, binding.slug, "assets");
+      await mkdir(assets, { recursive: true });
+      await Promise.all(files.map(file => writeFile(path.join(assets, file), "fixture")));
+    },
+    customWorkflow() { custom = true; },
     failApproval() { failApply = true; }, failVisual() { forceVisualError = true; } };
 }
 
@@ -127,6 +138,58 @@ test("visual review attaches only the chosen saved take and degrades honestly if
   assert.match(fallback.review.message, /shot details only/);
   assert.deepEqual(fallback.review.frames, []);
   assert.deepEqual(calls.asks[1].images, []);
+});
+
+test("source checks attach selected stills, report partial coverage, and never save model proposals", async t => {
+  const { send, calls, setSources, respond } = await fixture(t);
+  const check = { ...binding, provider: "codex" };
+  await setSources([
+    { file: "opening.png", label: "Opening frame", role: "opening" },
+    { file: "missing.png", label: "Waypoint 1", role: "waypoint" },
+    { file: "unsampled.png", label: "Waypoint 2", role: "waypoint" },
+    { file: "closing.png", label: "Closing frame", role: "closing" },
+  ], ["opening.png", "closing.png", "unsampled.png", "current.mp4"]);
+  respond(JSON.stringify({ reply: "Check the grip.", proposal: { kind: "render" }, findings: [
+    { frame: 3, kind: "anatomy", certainty: "uncertain", why: "The wrist is cropped." },
+    { frame: 4, kind: "props", certainty: "visible", why: "Unavailable frame." }, null,
+  ] }));
+  assert.equal((await send("check-sources", check, "https://another.invalid")).status, 403);
+  assert.equal((await send("check-sources", { ...check, takeId: "current.mp4" })).status, 400);
+  const { status, data } = await send("check-sources", check);
+  assert.equal(status, 200);
+  assert.deepEqual(data, { reply: "Check the grip.", proposal: null,
+    findings: [{ name: "Closing frame", kind: "anatomy", certainty: "uncertain", why: "The wrist is cropped." }],
+    review: { mode: "sources", total: 4, frames: [{ label: "Opening frame" }, { label: "Waypoint 2" }, { label: "Closing frame" }],
+      message: "Reviewed 3 of 4 source images. Some sampled sources could not be opened." } });
+  assert.deepEqual(calls.extractions.map(({ source }) => [path.basename(source.file), source.kind]),
+    [["opening.png", "reference"], ["closing.png", "reference"], ["unsampled.png", "reference"]]);
+  assert.equal(calls.sources.length, 0);
+  assert.equal(calls.asks.length, 1);
+  assert.equal(calls.asks[0].images.length, 3);
+  assert.equal(calls.asks[0].text.includes("opening.png"), false);
+  assert.equal(calls.asks[0].text.includes("current.mp4"), false);
+  assert.equal(calls.proposals.length, 0);
+  assert.equal(calls.approvals.length, 0);
+});
+
+test("source checks without readable eligible stills never discover or connect a provider", async t => {
+  const { send, calls, setSources, customWorkflow } = await fixture(t);
+  const check = { ...binding, provider: "claude" };
+  const empty = await send("check-sources", check);
+  assert.equal(empty.status, 200);
+  assert.match(empty.data.reply, /no visual sources/);
+  assert.deepEqual(empty.data.review, { mode: "sources", total: 0, frames: [] });
+  await setSources([{ file: "../outside.png", label: "Opening frame", role: "opening" }], ["current.mp4"]);
+  const missing = await send("check-sources", check);
+  assert.match(missing.data.reply, /could not open/);
+  assert.deepEqual(missing.data.review, { mode: "sources", total: 1, frames: [] });
+  customWorkflow();
+  await setSources([{ file: "opening.png", label: "Opening frame", role: "opening" }], ["opening.png"]);
+  assert.match((await send("check-sources", check)).data.reply, /Custom workflow/);
+  assert.equal(calls.discover, 0);
+  assert.equal(calls.asks.length, 0);
+  assert.equal(calls.extractions.length, 0);
+  assert.equal(calls.proposals.length, 0);
 });
 
 test("discarded, expired, stale, and invalid proposals cannot change or render a shot", async t => {

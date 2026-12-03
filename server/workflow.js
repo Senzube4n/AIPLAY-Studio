@@ -1850,12 +1850,13 @@ export function morphGraph({
  * Keeping BOTH answers in one function means the picker cannot disagree with
  * the graph — which is the entire way that 544 survived.
  */
-export function videoSizeFor(engine, width, height) {
+export function videoSizeFor(engine, width, height, { onePass = false } = {}) {
   const clamp = (n) => Math.min(Math.max(Math.round(Number(n) || 0), 256), 3840);
   const w = clamp(width), h = clamp(height);
   if (engine === "ltx") {
-    const q = (n) => Math.max(32, Math.floor(n / 2 / 32) * 32) * 2;
-    return { width: q(w), height: q(h), quantised: true, grid: 64 };
+    const grid = onePass ? 32 : 64;
+    const q = (n) => Math.floor(n / grid) * grid;
+    return { width: q(w), height: q(h), quantised: true, grid };
   }
   return { width: w, height: h, quantised: false, grid: 1 };
 }

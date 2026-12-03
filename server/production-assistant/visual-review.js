@@ -7,6 +7,7 @@ import { ffmpegPath, ffprobePath } from '../clipjoin.js';
 const MAX_JPEG_BYTES = 320 * 1024;
 const MAX_REFERENCE_BYTES = 32 * 1024 ** 2;
 const MAX_CLIP_BYTES = 4 * 1024 ** 3;
+const MAX_SOURCE_REVIEW = 3;
 const VIDEO = new Map([['.mp4', 'mov'], ['.m4v', 'mov'], ['.mov', 'mov'], ['.webm', 'matroska'], ['.mkv', 'matroska']]);
 const STILL = new Map([['.png', 'png_pipe'], ['.jpeg', 'jpeg_pipe'], ['.jpg', 'jpeg_pipe'], ['.webp', 'webp_pipe']]);
 const runFile = promisify(execFile);
@@ -42,6 +43,49 @@ export async function resolveVisualSource({ shot, clipDir, assetsDir }) {
     if (still) return still;
   }
   return null;
+}
+
+/** Review a bounded selection without falling back to other project media. */
+export async function prepareSourceImageReview({ candidates, assetsDir, signal, extract = prepareVisualReview } = {}) {
+  const unique = new Map();
+  for (const candidate of candidates) {
+    const saved = unique.get(candidate.file);
+    if (saved) {
+      saved.label += ` / ${candidate.label}`;
+      if (candidate.role === 'closing' && saved.role === 'waypoint') saved.role = 'closing';
+      continue;
+    }
+    unique.set(candidate.file, { ...candidate });
+  }
+  const sources = [...unique.values()];
+  let selected = sources;
+  if (sources.length > MAX_SOURCE_REVIEW) {
+    const end = sources.find(item => item.role === 'closing' || item.role === 'composition');
+    selected = [...sources.filter(item => item !== end).slice(0, end ? 2 : 3), ...(end ? [end] : [])];
+  }
+  const remaining = sources.filter(item => !selected.includes(item));
+  const images = [];
+  let unreadable = 0;
+  for (const candidate of [...selected, ...remaining]) {
+    if (images.length === MAX_SOURCE_REVIEW) break;
+    signal?.throwIfAborted();
+    const source = await ownedFile(assetsDir, candidate.file, 'reference');
+    if (source) {
+      try {
+        const { images: stills } = await extract({ source, effort: 'quick', signal });
+        if (stills[0]) {
+          const { mimeType, data } = stills[0];
+          images.push({ mimeType, data, label: candidate.label, index: sources.indexOf(candidate) });
+          continue;
+        }
+      } catch (error) {
+        if (signal?.aborted) throw error;
+      }
+    }
+    unreadable++;
+  }
+  return { images: images.sort((a, b) => a.index - b.index).map(({ mimeType, data, label }) => ({ mimeType, data, label })),
+    total: sources.length, unreadable };
 }
 
 function sampleTimes(effort, duration, frameRate) {
