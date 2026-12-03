@@ -2081,6 +2081,23 @@
           <span class="chip" id="spStemStatus" role="status" hidden></span>
         </div>
         <div class="chips" id="spStemDownloads" aria-label="Stem downloads" role="group" hidden></div>
+        <details id="stemMixer" class="sidedetails take-mix" hidden>
+          <summary>Stem mixer</summary>
+          <div class="mix-body">
+            <div class="mix-transport">
+              <button type="button" class="edtool" id="stemMixPlay" disabled>Play stems</button>
+              <input id="stemMixSeek" type="range" min="0" max="0" step="0.1" value="0" aria-label="Stem mix position" disabled>
+              <span class="hint stem-time" id="stemMixTime">0:00 / 0:00</span>
+            </div>
+            <span class="chip" id="stemMixAudioStatus" role="status" hidden></span>
+            <div id="stemMixRows"></div>
+            <div class="chips">
+              <span class="chip" id="stemMixStatus" role="status" hidden></span>
+              <span class="chip warn" id="stemMixClip" title="Lower a stem fader to leave headroom." hidden>Over 0 dBFS</span>
+              <button type="button" class="edtool" id="stemMixRetry" hidden>Retry</button>
+            </div>
+          </div>
+        </details>
         <div class="chips" id="spStemExport" hidden>
           <button class="btn2" type="button" id="spStemProjectBtn">Open stems in Studio DAW</button>
           <a class="btn2" id="spStemProjectLink" target="_blank" rel="noopener" hidden>Open prepared project</a>

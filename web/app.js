@@ -12,6 +12,8 @@ import { createVectorizer } from './vectorize-controls.js';
 import { mountFullPlayerScore } from './full-player-score.js';
 import { mountMusicProduction, requestStemSeparation } from './music-production.js';
 import { mountMusicMix } from './music-mix.js';
+import { mountMusicStemMixer } from './music-stem-mixer.js';
+import { createStemAudio } from './music-stem-audio.js';
 import { musicBatchIdea } from './music-batch-spec.js';
 var iedVectorizer = null;
 /* AIPLAY Studio — UI.
@@ -110,7 +112,20 @@ const musicMix = mountMusicMix({ mainAudio: audio,
   },
 });
 const fullPlayerScore = mountFullPlayerScore({audio});
-const musicProduction = mountMusicProduction({ offerSetup: (...args) => offerSetup(...args), refresh: () => poll() });
+const stemMixer = mountMusicStemMixer({
+  mainAudio: audio, audioFactory: createStemAudio,
+  onMixEdited: file => musicProduction.invalidateStemOpen(file),
+  pauseOthers() {
+    musicMix.stop();
+    if (!$("spClip").paused) $("spClip").pause();
+    if (!audio.paused) { audio.pause(); $("pPlay").textContent = "▶"; }
+  },
+});
+for (const player of [audio, $("mixAudio"), $("spClip")]) {
+  player.addEventListener("play", () => { if (!player.paused) stemMixer.stop(); });
+}
+const musicProduction = mountMusicProduction({ offerSetup: (...args) => offerSetup(...args), refresh: () => poll(),
+  beforeStemOpen(file) { stemMixer.stop(); return stemMixer.flush(file); } });
 
 // Disk, in the units people actually think in. Base 1000 to match what Explorer
 // reports for the same folder, so the two never appear to disagree.
@@ -2069,6 +2084,7 @@ document.addEventListener("aiplay:simple-generate", async () => {
     new MutationObserver(() => {
       const open = !sp.hidden;
       if (!open) musicMix.update(null);
+      if (!open) stemMixer.update(null);
       if (open === shell.classList.contains("songopen")) return;
       shell.classList.toggle("songopen", open);
     }).observe(sp, { attributes: true, attributeFilter: ["hidden"] });
@@ -5453,6 +5469,7 @@ function openSong(file) {
   if (!t) return;
   state.songFile = file;
   if (typeof musicMix !== "undefined") musicMix.update(t);
+  if (typeof stemMixer !== "undefined") stemMixer.update(t, state.lastStatus?.art);
 
   $("spArt").style.background = artBg(t, true);
   $("spTitle").textContent = t.title || "Untitled";
@@ -22809,7 +22826,11 @@ async function poll() {
     renderNow(s.current, (s.queue || []).length);
     renderQueue(s);
     renderList(s);
-    if (!$("songPanel").hidden) musicProduction.update(currentSong(), s.art);
+    if (!$("songPanel").hidden) {
+      const selectedTake = currentSong();
+      musicProduction.update(selectedTake, s.art);
+      stemMixer.update(selectedTake, s.art);
+    }
     applyBatch(s);
     paintImgProgress(s);
     imgSeeFinished(s);

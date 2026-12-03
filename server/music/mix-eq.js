@@ -18,6 +18,7 @@ export function mixEqSettings({ eq, outputGainDb = 0 }) {
   for (const [key, value] of Object.entries(eq)) {
     const spec = Object.hasOwn(params, key) && params[key];
     if (!spec || (spec.type === 'bool' ? typeof value !== 'boolean'
+      : spec.type === 'enum' ? value !== spec.default
       : !Number.isFinite(value) || value < spec.min || value > spec.max)) {
       throw new Error('An EQ setting is out of range.');
     }

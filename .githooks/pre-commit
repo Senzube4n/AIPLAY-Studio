@@ -74,7 +74,7 @@ node --check web/full-player-score.js || exit 1
 node --check web/score-follow.js || exit 1
 node --check web/music-workbench.js || exit 1
 node --check web/music-production.js || exit 1
-node --test server/music-production-ui_test.js server/music-mix-ui_test.js || exit 1
+node --test server/music-production-ui_test.js server/music-mix-ui_test.js server/music-stem-mixer-ui_test.js server/music-stem-audio_test.js || exit 1
 node --check web/music-workflows.js || exit 1
 node --check web/daw-passages.js || exit 1
 node --check web/music-take-comparison.js || exit 1
@@ -475,7 +475,7 @@ node --check scripts/setup-gate-python.mjs || exit 1
 # (13.5 / 13.8 / 13.0 s over three runs; an earlier comment here said ~18 s,
 # which no run reproduced).
 node server/daw/production_export_test.js || exit 1
-node --test server/daw/stem-project_test.js || exit 1
+node --test server/daw/stem-project_test.js server/music/stem-mix_test.js || exit 1
 # THE ARRANGER: the big-room plan is deterministic, every note it writes is a
 # legal position inside its clip, the musical rules hold (lead off the beat,
 # sub on the rests, roll accelerating, a silent beat before each drop), and

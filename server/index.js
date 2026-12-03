@@ -38,6 +38,8 @@ import { config, PREF_PATHS, prefsSnapshot, loraStepsOf, whisperPython, defaultW
 import { createVfxRoutes } from "./vfx/routes.js";
 import { createScoreRoutes } from "./score/routes.js";
 import { createCommunityRoutes } from "./music/community-tools.js";
+import { createStemMix } from "./music/stem-mix.js";
+import { openStemAudio } from "./music/stem-source.js";
 import { createAuditions, createAuditionRoutes, createAuditionSourceInspector, audioHash, exactJobReceipt, finishReplacement } from "./music/auditions.js";
 import { createDawPassages, createDawPassageRoutes } from "./music/daw-passages.js";
 import { createTakeComparisonRoutes } from "./music/take-comparison.js";
@@ -3105,9 +3107,10 @@ const vfxRoutes = createVfxRoutes({
 /* The DAW's surface — the same whole-prefix-plus-`handled` bargain as vfx,
  * so an unknown /api/daw path still falls through to the app's own 404.
  * [DAWREC] provenance rides in so recorded takes land as `record` events. */
+const stemsBusy = (file) => art.findJob(file, "stems") || (art.current?.kind === "stems" && art.current.file === file);
+const stemMix = createStemMix({ config, takes: library.meta, stemsBusy, json, readBody, sameOriginLocalJson });
 const dawRoutes = createDawRoutes({ json, readBody, config, provenance: prov, sameOriginLocalJson,
-  takes: library.meta,
-  stemsBusy: (file) => art.findJob(file, "stems") || (art.current?.kind === "stems" && art.current.file === file) });
+  takes: library.meta, stemsBusy, readStemMix: stemMix.read });
 const dawAssistantRoutes = createDawAssistantRoutes({ config });
 const sharedCueRoutes = createSharedCueRoutes({ json, readBody, renderAccent: dawRoutes.renderCueAccent });
 const scoreRoutes = createScoreRoutes({ json, readBody, config, provenance: prov });
@@ -3814,6 +3817,7 @@ const server = http.createServer(async (req, res) => {
     }
     if (p.startsWith('/api/music-tools') && req.method === 'POST' && !sameOriginLocalJson(req)) return json(res,403,{error:'Music tools are available to Studio and local clients.'});
     if (await communityRoutes(req, res, url)) return;
+    if (await stemMix.handle(req, res, url)) return;
     if (await auditionRoutes(req, res, url)) return;
     if (p === '/api/music-daw-passages' && req.method === 'POST' && !sameOriginLocalJson(req)) return json(res,403,{error:'DAW passage changes are only accepted from Studio\'s own page or a local client.'});
     if (await dawPassageRoutes(req, res, url)) return;
@@ -13792,8 +13796,7 @@ const server = http.createServer(async (req, res) => {
       return createReadStream(full).pipe(res);
     }
 
-    // Stem audio. Same range-free simple serve as covers — these are opened in an
-    // editor rather than scrubbed in the browser.
+    // The Music mixer decodes complete stems on one playback clock.
     if (p.startsWith("/api/stem/")) {
       const name = decodeURIComponent(p.slice("/api/stem/".length));
       if (!name || name.includes("..") || path.isAbsolute(name)) {
@@ -13801,11 +13804,12 @@ const server = http.createServer(async (req, res) => {
       }
       const full = path.join(config.outputDir, "stems", name);
       try {
-        const s = await stat(full);
-        res.writeHead(200, { "Content-Type": "audio/flac", "Content-Length": s.size });
-        return createReadStream(full).pipe(res);
-      } catch {
-        return json(res, 404, { error: "no stem" });
+        const { stream, size } = await openStemAudio(full, req.headers["if-match"]);
+        res.writeHead(200, { "Content-Type": "audio/flac", "Content-Length": size, "Cache-Control": "no-store" });
+        res.on("close", () => stream.destroy());
+        return stream.on("error", (error) => res.destroy(error)).pipe(res);
+      } catch (error) {
+        return json(res, error.status === 412 ? 412 : 404, { error: error.status === 412 ? error.message : "no stem" });
       }
     }
 
