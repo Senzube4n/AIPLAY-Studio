@@ -1,0 +1,63 @@
+name: Production assistant CI
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/production-assistant.yml'
+      - 'package*.json'
+      - 'server/production-assistant/**'
+      - 'server/mv/**'
+      - 'server/daw/assistant*.js'
+      - 'server/chat/**'
+      - 'server/art.js'
+      - 'server/clipjoin.js'
+      - 'server/index.js'
+      - 'server/workflow.js'
+      - 'web/app.js'
+      - 'web/mv.js'
+      - 'web/production-assistant.js'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: production-assistant-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Test Studio and Production approvals
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+      - name: Install dependencies
+        run: npm ci --omit=dev --ignore-scripts
+      - name: Prepare frame extraction tools
+        run: |
+          if ! command -v ffmpeg || ! command -v ffprobe; then
+            sudo apt-get update
+            sudo apt-get install -y ffmpeg
+          fi
+      - name: Run Studio tests
+        run: npm test
+      - name: Run Production and assistant tests
+        run: >-
+          node --test
+          server/production-assistant/actions_test.js
+          server/production-assistant/routes_test.js
+          server/production-assistant/visual-review_test.js
+          server/mv/production-assistant-ui_test.js
+          server/mv/shot_test.js
+          server/mv/ui_test.js
+          server/mv/bible_test.js
+          server/mv/cardfit_test.js
+          server/daw/assistant_test.js
+          server/daw/assistant-providers_test.js
+          server/chat/routes_test.js
