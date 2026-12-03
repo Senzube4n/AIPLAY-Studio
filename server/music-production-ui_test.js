@@ -6,7 +6,7 @@ import { mountMusicProduction } from "../web/music-production.js";
 const html = await readFile(new URL("../web/index.html", import.meta.url), "utf8");
 const reply = (data, status = 200) => ({ status, ok: status < 400, json: async () => data });
 
-function fixture(request) {
+function fixture(request, defaultView) {
   const nodes = new Map();
   const node = () => ({
     addEventListener(event, callback) { this[event] = callback; },
@@ -15,6 +15,8 @@ function fixture(request) {
     focus() {},
   });
   const doc = {
+    defaultView,
+    baseURI: "http://localhost:8787/",
     getElementById(id) {
       assert.match(html, new RegExp(`id="${id}"`));
       if (!nodes.has(id)) nodes.set(id, node());
@@ -62,6 +64,58 @@ test("a failed split offers the existing setup and permits retry", async () => {
   assert.deepEqual(ui.setups, [["stems", "Demucs missing"]]);
   assert.equal(ui.get("spStemStatus").textContent, "Stem request failed");
   assert.equal(ui.get("spSeparate").disabled, false);
+});
+
+test("the stem import opens the DAW for the requested take and gets out of the way when switching takes", async () => {
+  const firstTake = { file: "first.flac", stems: ["htdemucs_ft/first/drums.flac"] };
+  const secondTake = { file: "second.flac", stems: ["htdemucs_ft/second/vocals.flac"] };
+  const tab = { opener: {}, document: { body: {} }, location: {} };
+  let finish;
+  const ui = fixture(async (url, options) => {
+    assert.equal(url, "/api/daw/from-stems");
+    assert.deepEqual(JSON.parse(options.body), { file: firstTake.file });
+    return new Promise((resolve) => { finish = resolve; });
+  }, {
+    open(url, target) {
+      assert.equal(url, "about:blank");
+      assert.equal(target, "_blank");
+      return tab;
+    },
+  });
+  ui.update({ file: firstTake.file });
+  assert.equal(ui.get("spStemExport").hidden, true);
+  ui.update(firstTake);
+  assert.equal(ui.get("spStemExport").hidden, false);
+  const opening = ui.get("spStemProjectBtn").click();
+  assert.equal(tab.opener, null);
+  assert.equal(ui.get("spStemProjectBtn").disabled, true);
+  assert.equal(ui.get("spStemProjectStatus").textContent, "Preparing DAW project…");
+  ui.update(secondTake);
+  finish(reply({ daw: "stems-first" }));
+  await opening;
+  assert.equal(tab.location.href, "http://localhost:8787/daw.html?project=stems-first");
+  assert.equal(ui.get("spStemProjectLink").hidden, true);
+  ui.update(firstTake);
+  assert.equal(ui.get("spStemProjectBtn").disabled, false);
+  ui.update(firstTake, { current: { kind: "stems", file: firstTake.file } });
+  assert.equal(ui.get("spStemProjectLink").hidden, true);
+  assert.equal(ui.get("spStemProjectBtn").disabled, true);
+});
+
+test("a stem import can retry after a DAW error and still offers a link with no popup", async () => {
+  const take = { file: "demo.flac", stems: ["htdemucs_ft/demo/drums.flac"] };
+  let attempts = 0;
+  const ui = fixture(async () => ++attempts === 1
+    ? reply({ error: "The drums stem is unavailable." }, 409)
+    : reply({ daw: "stems-demo", reused: true }));
+  ui.update(take);
+  await ui.get("spStemProjectBtn").click();
+  assert.equal(ui.get("spStemProjectStatus").title, "The drums stem is unavailable.");
+  assert.equal(ui.get("spStemProjectBtn").disabled, false);
+  await ui.get("spStemProjectBtn").click();
+  assert.equal(ui.get("spStemProjectLink").href, "/daw.html?project=stems-demo");
+  assert.equal(ui.get("spStemProjectLink").hidden, false);
+  assert.equal(ui.get("spStemProjectBtn").disabled, false, "repeat opens always revalidate the saved stems");
 });
 
 test("MIDI and a completed DAW import are tied to the exact score version", async () => {

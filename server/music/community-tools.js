@@ -10,9 +10,11 @@ import {externalMusicWork} from './exclusive.js';
 import {fileURLToPath} from 'node:url';
 import {installCommunityPack} from './community-install.js';
 import {plannerRequest,plannerArgs} from './community-planner.js';
-import {rightsStampFor} from '../models.js';
+import {rightsStampFor,songRights} from '../models.js';
+import {markerFor} from '../provenance.js';
 import {YUE_GGUF_MODEL,inspectGgufWav} from './yue-gguf.js';
 import {midiDawPlan} from './community-midi-daw.js';
+import {mixEqSettings,renderMixEq} from './mix-eq.js';
 
 const safeId=value=>typeof value==='string' && /^[a-zA-Z0-9_-]{1,80}$/.test(value);
 const exists=file=>stat(file).then(s=>s.isFile()).catch(()=>false);
@@ -31,6 +33,7 @@ const datasetFile=id=>path.join(stateRoot(),'datasets',id,'dataset.json');
 const datasetDir=id=>path.dirname(datasetFile(id));
 const runFile=id=>path.join(stateRoot(),'runs',id,'run.json');
 const runDir=id=>path.dirname(runFile(id));
+const MIX_CACHE_AGE_MS=24*60*60*1000;
 export const MUSCRIPTOR_MODELS=Object.freeze({small:'31a8f75d6a8b5383fd71ad1371dc1620389ab722',medium:'27246ba68bd4d8f98bdec10a6edf8d7cf42a8826',large:'87f4bf981f56f90fb5043153b3f54af3c3053da9'});
 const TRAIN_FILES=['yue2_3b_int8_convrot.safetensors','yue2-vae-standard-f32.gguf','yue2-tok-f16.gguf','sheetsage2-f16.gguf','nar_lora_joint_v9.safetensors','vocab.json','merges.txt'];
 export async function communityCapabilities(){
@@ -57,7 +60,8 @@ export function nativePreparationStages({audio,models,tokenizer,dir,trigger}){
 }
 
 export function createCommunityRoutes({json,readBody,library,jobs,engine,provenance,daw}){
-  let active=null;
+  let active=null,mixActive=null,nextMixCleanup=0;
+  const mixKeeps=new Map();
   const assetUrl=file=>'/api/music-tools/file/'+file.split(path.sep).map(encodeURIComponent).join('/');
   async function list(kind){const dir=path.join(stateRoot(),kind);const names=await readdir(dir).catch(()=>[]);return Promise.all(names.filter(safeId).map(id=>read(path.join(dir,id,kind==='datasets'?'dataset.json':'run.json')).catch(()=>null))).then(rows=>rows.filter(Boolean));}
   async function source(file){
@@ -68,22 +72,88 @@ export function createCommunityRoutes({json,readBody,library,jobs,engine,provena
   async function verifyItems(dataset){
     for(const item of dataset.items) if(await hashFile(item.path)!==item.sha256)throw new Error(`${item.title}: source changed. Import a fresh dataset.`);
   }
+  async function expireMixPreviews(){
+    const now=Date.now();
+    if(now<nextMixCleanup)return;
+    nextMixCleanup=now+60*60*1000;
+    for(const row of await list('runs')){
+      if(row.kind!=='mixEq'||!(/^[a-f0-9]{32}$/.test(row.id))||!Number.isFinite(row.createdAt)||now-row.createdAt<MIX_CACHE_AGE_MS
+        ||mixActive?.row.id===row.id||mixKeeps.has(row.id))continue;
+      await rm(path.join(runDir(row.id),'audio.wav'),{force:true}).catch(()=>{});
+    }
+  }
   async function launch(kind,body,work){
-    if(active)throw new Error('Another music tool is running.');
-    const release=externalMusicWork.acquire(kind), controller=new AbortController();
+    const mix=kind==='mixEq';
+    if(mix ? mixActive : active)throw new Error(mix?'An EQ preview is already rendering.':'Another music tool is running.');
+    const release=mix?null:externalMusicWork.acquire(kind),controller=new AbortController();
+    let task;
     try{
-      const snapshot=jobs.snapshot(),st=await engine.status().catch(()=>({running:[]}));
-      if(snapshot.current || st.running?.length || Number(st.queue?.running)>0 || Number(st.queue?.pending)>0)throw new Error('Wait for the current render to finish.');
-      await engine.freeMemory({unloadModels:true});
+      if(!mix){
+        const snapshot=jobs.snapshot(),st=await engine.status().catch(()=>({running:[]}));
+        if(snapshot.current || st.running?.length || Number(st.queue?.running)>0 || Number(st.queue?.pending)>0)throw new Error('Wait for the current render to finish.');
+        await engine.freeMemory({unloadModels:true});
+      }
       const id=randomUUID().replaceAll('-',''),row={id,kind,state:'running',stage:'starting',createdAt:Date.now(),body,log:[]};
-      active={row,controller};await save(runFile(id),row);
-      void (async()=>{
+      task={row,controller};
+      if(mix)mixActive=task;else active=task;
+      await save(runFile(id),row);
+      task.done=(async()=>{
         try{await work(row,controller.signal);row.state='done';}
         catch(error){row.state=controller.signal.aborted?'stopped':'failed';row.error=error.message;}
-        finally{row.finishedAt=Date.now();await save(runFile(id),row).catch(()=>{});active=null;release();}
+        finally{
+          row.finishedAt=Date.now();
+          await save(runFile(id),row).catch(()=>{});
+          if(mix)mixActive=null;else active=null;
+          release?.();
+        }
       })();
       return row;
-    }catch(error){release();throw error;}
+    }catch(error){
+      if(mixActive===task)mixActive=null;
+      if(active===task)active=null;
+      release?.();
+      throw error;
+    }
+  }
+  async function keepMix(id,actor){
+    if(mixKeeps.has(id))return mixKeeps.get(id);
+    const keep=(async()=>{
+      const row=await read(runFile(id));
+      if(row.keptAs)return row.keptAs;
+      const original=await source(row.body.file),output=path.join(runDir(id),'audio.wav');
+      if(!await exists(output))throw new Error('The EQ preview expired. Render it again.');
+      if(await hashFile(original)!==row.sourceHash||await hashFile(output)!==row.sha256){
+        throw new Error('The original or EQ preview changed. Render it again.');
+      }
+      const file=`aiplay_mix_${id}.wav`,target=path.join(config.outputDir,file);
+      if(await exists(target)){
+        if(await hashFile(target)!==row.sha256)throw new Error('A different recording already uses this mix filename.');
+      }else{
+        const temp=target+'.'+randomUUID()+'.tmp';
+        try{await copyFile(output,temp);await rename(temp,target);}
+        finally{await rm(temp,{force:true});}
+      }
+      const parent=library.meta.get(row.body.file)||{};
+      if(library.meta.get(file)?.processingRun!==id){
+        // Retain composition and rights. Stems and model replay data belong to
+        // the input recording and cannot be reused for this rendered waveform.
+        const retained=['caption','lyrics','instrumental','durationSeconds','engine','imported','rights','lora','loraClip',
+          'tokenized','bpm','keyscale','timesignature','language','lrc','wordLrc','lrcConfidence','scoreSlug','scoreVersion'];
+        const meta=Object.fromEntries(retained.filter(key=>parent[key]!==undefined).map(key=>[key,parent[key]]));
+        library.remember(file,{...meta,title:(parent.title||row.body.file)+' (EQ mix)',derivedFrom:row.body.file,
+          processing:row.body,processingRun:id,createdAt:Date.now()});
+      }
+      await library.save();
+      row.keptAs=file;
+      await save(runFile(id),row);
+      await provenance.append('library',{actor,type:'edit',asset:file,data:{op:'mix-eq',source:row.body.file,sourceOrigin:row.sourceOrigin,
+        sourceHash:row.sourceHash,sha256:row.sha256,runId:id,settings:row.body,safetyTrimDb:row.safetyTrimDb}})
+        .catch(error=>console.warn('Music EQ provenance:',error.message));
+      return file;
+    })();
+    mixKeeps.set(id,keep);
+    try{return await keep;}
+    finally{mixKeeps.delete(id);}
   }
   async function native(row,args,signal){
     await runTool(tool('train'),args,{signal,env:toolEnv(),timeoutMs:24*3600000,onLine:line=>{row.log.push(line);row.log=row.log.slice(-100);try{const progress=JSON.parse(line);if(progress.step!=null||progress.done!=null)row.progress=progress;}catch{}}});
@@ -123,8 +193,15 @@ export function createCommunityRoutes({json,readBody,library,jobs,engine,provena
       }
       if(p!=='/api/music-tools')return false;
       const b=req.method==='POST'?await readBody(req):{action:'status'}, action=b.action||'status';
-      if(action==='status'){json(res,200,{ok:true,capabilities:await communityCapabilities(),active:active?.row || null,datasets:await list('datasets'),runs:await list('runs')});return true;}
-      if(action==='read'){if(!safeId(b.run))throw new Error('Choose a saved run.');json(res,200,{ok:true,run:await read(runFile(b.run))});return true;}
+      if(action==='status'){json(res,200,{ok:true,capabilities:await communityCapabilities(),active:active?.row || null,datasets:await list('datasets'),runs:(await list('runs')).filter(row=>row.kind!=='mixEq')});return true;}
+      if(action==='read'){
+        if(!safeId(b.run))throw new Error('Choose a saved run.');
+        const run=await read(runFile(b.run));
+        if(run.kind==='mixEq'&&run.state==='running'&&mixActive?.row.id!==run.id){
+          Object.assign(run,{state:'failed',error:'The EQ preview was interrupted. Render it again.'});
+        }
+        json(res,200,{ok:true,run});return true;
+      }
       if(action==='stop'){active?.controller.abort(new Error('Stopped by user'));json(res,200,{ok:true});return true;}
       if(action==='install'){
         if(!['midi','train','planner'].includes(b.kind)||!Object.hasOwn(MUSCRIPTOR_MODELS,b.size||'small'))throw new Error('Choose a valid native pack.');
@@ -309,6 +386,42 @@ export function createCommunityRoutes({json,readBody,library,jobs,engine,provena
           durationSeconds:row.audioSeconds??null,musicToolsRun:row.id,rights:rightsStampFor(YUE_GGUF_MODEL),createdAt:Date.now()});
         row.keptAs=file;await save(runFile(row.id),row);json(res,200,{ok:true,file});return true;
       }
+      if(action==='mixEq'){
+        const settings=mixEqSettings(b),input=await source(b.file);
+        const parent=library.meta.get(b.file)||{};
+        const rights=songRights(parent,{parentOf:file=>library.meta.get(file)});
+        const model=parent.engine||rights.engineCapability;
+        const sourceOrigin=rights.engineCapability ? {class:'ai-generated',model,
+          outputRights:{class:rights.class,capability:rights.capability,url:rights.url,addOns:rights.addOns}} : null;
+        const marker=sourceOrigin && markerFor(
+          provenance.actorFrom(req)==='user'?'ai-assisted-human-edited':'ai-generated',{model,media:'audio'});
+        const row=await launch('mixEq',{file:b.file,...settings},async(row,signal)=>{
+          const output=path.join(runDir(row.id),'audio.wav');
+          const sourceHash=await hashFile(input);
+          try{
+            const result=await renderMixEq(input,output,settings,{signal,marker,attribution:rights.attribution,
+              title:(parent.title||b.file)+' (EQ mix)'});
+            if(await hashFile(input)!==sourceHash)throw new Error('The recording changed. Render the EQ again.');
+            const sha256=await hashFile(output);
+            signal.throwIfAborted();
+            Object.assign(row,result,{sourceOrigin,sourceHash,sha256,stage:'ready',
+              originalUrl:'/api/audio/'+encodeURIComponent(b.file),outputUrl:assetUrl(path.relative(stateRoot(),output))});
+          }catch(error){
+            await rm(output,{force:true}).catch(()=>{});
+            throw error;
+          }
+        });
+        void expireMixPreviews().catch(error=>console.warn('Music EQ preview cleanup:',error.message));
+        json(res,202,{ok:true,run:row});return true;
+      }
+      if(action==='cancelMix'){
+        const task=mixActive;
+        if(task?.row.id===b.run){
+          task.controller.abort(new Error('EQ preview cancelled.'));
+          await task.done;
+        }
+        json(res,200,{ok:true});return true;
+      }
       if(action==='process'){
         const input=await source(b.file), reference=b.reference?await source(b.reference):null;
         const plugins=b.plugins||[];
@@ -347,6 +460,10 @@ export function createCommunityRoutes({json,readBody,library,jobs,engine,provena
       }
       if(action==='keep'){
         if(!safeId(b.run))throw new Error('Choose a processed take.');const row=await read(runFile(b.run));
+        if(row.kind==='mixEq'){
+          if(row.state!=='done')throw new Error('The EQ preview is still rendering.');
+          json(res,200,{ok:true,file:await keepMix(row.id,provenance.actorFrom(req))});return true;
+        }
         if(row.kind!=='process'||row.state!=='done')throw new Error('Processing has not finished.');
         if(row.keptAs){json(res,200,{ok:true,file:row.keptAs});return true;}
         const original=await source(row.body.file),output=path.join(runDir(row.id),'audio.wav');

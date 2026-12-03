@@ -11,6 +11,7 @@ import { updateLocalModelAccess } from './local-model-access.js';
 import { createVectorizer } from './vectorize-controls.js';
 import { mountFullPlayerScore } from './full-player-score.js';
 import { mountMusicProduction, requestStemSeparation } from './music-production.js';
+import { mountMusicMix } from './music-mix.js';
 import { musicBatchIdea } from './music-batch-spec.js';
 var iedVectorizer = null;
 /* AIPLAY Studio — UI.
@@ -99,6 +100,15 @@ const uiProse = (s) => String(s ?? "").split(/(?<=[.!?])\s+/).map((t) => {
 // in the temporal dead zone throws at module load and kills the whole file.
 // Module-level DOM singletons belong at the top.
 const audio = $("audio");
+const musicMix = mountMusicMix({ mainAudio: audio,
+  pauseMain() { audio.pause(); $("pPlay").textContent = "▶"; },
+  refreshLibrary: () => poll(),
+  openSaved(file) {
+    if (!state.library?.some(track => track.file === file)) return false;
+    openSong(file);
+    return true;
+  },
+});
 const fullPlayerScore = mountFullPlayerScore({audio});
 const musicProduction = mountMusicProduction({ offerSetup: (...args) => offerSetup(...args), refresh: () => poll() });
 
@@ -2058,6 +2068,7 @@ document.addEventListener("aiplay:simple-generate", async () => {
   if (sp && shell) {
     new MutationObserver(() => {
       const open = !sp.hidden;
+      if (!open) musicMix.update(null);
       if (open === shell.classList.contains("songopen")) return;
       shell.classList.toggle("songopen", open);
     }).observe(sp, { attributes: true, attributeFilter: ["hidden"] });
@@ -4521,6 +4532,7 @@ function rowMenuHtml(t) {
       ? [["data-merge", f, "Merge continuations", String(fam.length),
           "Combine them into one song, keeping the shared opening once"]]
       : []),
+    ["data-mix-take", f, "Mix", "", "Compare EQ and save a new version"],
     ["data-reroll", f, "Re-roll mix", "", "Same performance, new render: about 60% of a full one"],
     ["data-reuse", f, "Reuse prompt", "", "Load this track's words and settings into the form"],
     ["data-rate", "1", t.rating === 1 ? "Remove like" : "Like", t.rating === 1 ? "✓" : "", "Rate this take", f],
@@ -5144,6 +5156,8 @@ async function onRowClick(e) {
 
   const inf = e.target.closest("[data-info]");
   if (inf) { openSong(decodeURIComponent(inf.dataset.info)); return; }
+  const mix = e.target.closest("[data-mix-take]");
+  if (mix) { openSong(decodeURIComponent(mix.dataset.mixTake)); musicMix.open(); return; }
 
   const ex = e.target.closest("[data-export]");
   if (ex) {
@@ -5438,6 +5452,7 @@ function openSong(file) {
   const t = (state.library || []).find((x) => x.file === file);
   if (!t) return;
   state.songFile = file;
+  if (typeof musicMix !== "undefined") musicMix.update(t);
 
   $("spArt").style.background = artBg(t, true);
   $("spTitle").textContent = t.title || "Untitled";

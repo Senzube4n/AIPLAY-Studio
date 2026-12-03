@@ -3105,7 +3105,9 @@ const vfxRoutes = createVfxRoutes({
 /* The DAW's surface — the same whole-prefix-plus-`handled` bargain as vfx,
  * so an unknown /api/daw path still falls through to the app's own 404.
  * [DAWREC] provenance rides in so recorded takes land as `record` events. */
-const dawRoutes = createDawRoutes({ json, readBody, config, provenance: prov });
+const dawRoutes = createDawRoutes({ json, readBody, config, provenance: prov, sameOriginLocalJson,
+  takes: library.meta,
+  stemsBusy: (file) => art.findJob(file, "stems") || (art.current?.kind === "stems" && art.current.file === file) });
 const dawAssistantRoutes = createDawAssistantRoutes({ config });
 const sharedCueRoutes = createSharedCueRoutes({ json, readBody, renderAccent: dawRoutes.renderCueAccent });
 const scoreRoutes = createScoreRoutes({ json, readBody, config, provenance: prov });
