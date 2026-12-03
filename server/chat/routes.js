@@ -60,6 +60,7 @@ import { createMusicTools, MUSIC_INTRO, describeForm, applyFormPatch } from "./m
 import { createFormTools, formIntro, describeScreen, applyScreenPatch, withImageRepairTools } from "./form-tools.js";
 import { routedRegistry, ROUTABLE, index as routedIndex } from "./router.js";
 import { engine as defaultEngine } from "../engine/client.js";
+import { createAssistantClient, discoverProviders } from "../daw/assistant-providers.js";
 
 /** How long a chat turn's hold on the engine door outlasts its last model
  *  call (engine/client.js hold idleMs): a tool that reads the library or sets
@@ -72,6 +73,7 @@ const HELP_ACTOR =
   + "Origin header and needs nothing.";
 
 const ID_RE = /^[a-z0-9_-]{1,64}$/i;
+const ASSISTANTS = { codex: "ChatGPT via Codex", claude: "Claude Code" };
 
 /** Routed tools per message when a cloud model answers (the local model gets ROUTE_LIMIT). */
 export const CLOUD_ROUTE_LIMIT = 16;
@@ -86,27 +88,33 @@ export function createChatRoutes(deps = {}) {
   /* SCOPES "image" AND "video" are the Images and Video panels' Simple mode
    * (form-tools.js): the same again, with generic form tools, at
    * /api/chat/image and /api/chat/video. */
-  const scope = ["music", "image", "video"].includes(deps.scope) ? deps.scope : "studio";
+  const cli = Object.hasOwn(ASSISTANTS, deps.cliProvider) ? deps.cliProvider : null;
+  const scope = cli ? "cli" : ["music", "image", "video"].includes(deps.scope) ? deps.scope : "studio";
   const panel = scope === "image" || scope === "video";
   const panelTools = () => scope === "image"
     ? withImageRepairTools(createFormTools(scope), deps.qwenRepairTools || routedIndex().map((entry) => entry.tool))
     : createFormTools(scope);
-  const base = scope === "studio" ? "/api/chat" : `/api/chat/${scope}`;
-  const tools = scope === "music" ? (deps.musicTools || createMusicTools())
+  const base = cli ? `/api/chat/assistant/${cli}` : scope === "studio" ? "/api/chat" : `/api/chat/${scope}`;
+  const tools = cli ? null : scope === "music" ? (deps.musicTools || createMusicTools())
     : panel ? panelTools()
     : (deps.tools || createChatTools({ uiPort: config.uiPort }));
   const cloud = deps.cloud || null;
-  const chatModels = scope !== "studio"
+  const chatModels = cli ? null : scope !== "studio"
     ? (deps.musicChatModels || createChatModels({ engine, config, key: "chatModelMusic", fallbackKey: "chatModel", cloud, gpu: deps.gpu }))
     : (deps.chatModels || createChatModels({ engine, config, cloud, gpu: deps.gpu }));
-  const model = deps.model || createQwenModel({ engine, resolve: chatModels.resolve, cloud });
-  const dir = scope !== "studio"
+  const model = cli ? null : deps.model || createQwenModel({ engine, resolve: chatModels.resolve, cloud });
+  const dir = cli ? path.join(deps.dir || path.join(config.paths.appData, "chat"), "assistant", cli)
+    : scope !== "studio"
     ? ((scope === "music" && deps.musicDir) || path.join(deps.dir || path.join(config.paths.appData, "chat"), scope))
     : (deps.dir || path.join(config.paths.appData, "chat"));
   const musicRoutes = scope !== "studio" ? null
     : createChatRoutes({ ...deps, scope: "music", engine, config });
   const panelRoutes = scope !== "studio" ? []
     : ["image", "video"].map((s) => [`/api/chat/${s}`, createChatRoutes({ ...deps, scope: s, engine, config, chatModels: undefined, musicChatModels: deps.musicChatModels })]);
+  const cliRoutes = scope !== "studio" ? [] : Object.keys(ASSISTANTS).map((provider) =>
+    [`/api/chat/assistant/${provider}`, createChatRoutes({ ...deps, config, engine, cliProvider: provider })]);
+  const activeCli = new Set();
+  const blockedCli = new Set();
 
   /* Live sessions, so a multi-turn conversation keeps its pending proposal in
    * memory rather than re-reading it off disk between two messages. The JSONL
@@ -138,6 +146,16 @@ export function createChatRoutes(deps = {}) {
     const o = String(h.origin || "");
     if (o) return o === `http://127.0.0.1:${config.uiPort}` || o === `http://localhost:${config.uiPort}`;
     return String(h["sec-fetch-site"] || "") === "same-origin";
+  }
+
+  function localAssistantBrowser(req) {
+    const host = req.headers.host;
+    return !req.lanClient
+      && ["127.0.0.1", "::1", "::ffff:127.0.0.1"].includes(req.socket?.remoteAddress)
+      && ["localhost", "127.0.0.1", "[::1]"].some((name) => host === `${name}:${config.uiPort}`)
+      && !["cross-site", "same-site"].includes(req.headers["sec-fetch-site"])
+      && (req.headers.origin ? req.headers.origin === `http://${host}`
+        : req.method === "GET" && req.headers["sec-fetch-site"] === "same-origin");
   }
 
   const file = (id) => path.join(dir, `${id}.jsonl`);
@@ -251,17 +269,105 @@ export function createChatRoutes(deps = {}) {
     return s;
   }
 
+  async function assistantTurn(res, message, wanted) {
+    if (message.length > 64_000) {
+      json(res, 400, { error: "Send a message of at most 64,000 characters." });
+      return true;
+    }
+    const id = wanted || newSession().id;
+    if (activeCli.has(id) || blockedCli.has(id)) {
+      json(res, 409, { error: "This conversation still has an assistant connection." });
+      return true;
+    }
+    activeCli.add(id);
+    const controller = new AbortController();
+    const { signal } = controller;
+    res.on("close", () => { if (!res.writableEnded) controller.abort(); });
+    const send = (event) => {
+      if (!res.destroyed && !res.writableEnded) res.write(`data: ${JSON.stringify(event)}\n\n`);
+    };
+    let client;
+    try {
+      const saved = wanted ? await readSession(id) : null;
+      if (wanted && !saved) { json(res, 404, { error: "Open an existing conversation or choose New chat." }); return true; }
+      const discover = deps.discoverAssistants || discoverProviders;
+      const executable = (await discover())[cli];
+      if (!executable) {
+        json(res, 503, { error: `Install and sign in to ${cli === "codex" ? "Codex" : "Claude Code"}, then send again.` });
+        return true;
+      }
+      signal.throwIfAborted();
+      const cwd = path.join(dir, "workspaces", id);
+      await mkdir(cwd, { recursive: true });
+      const replies = new Map();
+      let outputSize = 0;
+      const factory = deps.assistantClient || createAssistantClient;
+      client = factory({ provider: cli, executable, cwd, textOnly: true, onEvent(event) {
+        if (signal.aborted || (event.type !== "delta" && event.type !== "message")) return;
+        const prior = replies.get(event.id) || "";
+        const text = event.type === "delta" ? prior + event.text : event.text;
+        outputSize += text.length - prior.length;
+        if (outputSize > 1024 * 1024) { controller.abort(); return; }
+        replies.set(event.id, text);
+        if (event.type === "delta") send({ type: "stream", kind: "text", text: event.text });
+      } });
+      const connected = await client.connect();
+      signal.throwIfAborted();
+      if (!connected.authenticated) {
+        json(res, 401, { error: connected.message || `Sign in to ${ASSISTANTS[cli]} first.` });
+        return true;
+      }
+      await append(id, { role: "user", text: message, at: Date.now() });
+      res.writeHead(200, {
+        "Content-Type": "text/event-stream; charset=utf-8",
+        "Cache-Control": "no-cache, no-transform",
+        "X-Accel-Buffering": "no",
+      });
+      send({ type: "open", session: id });
+      send({ type: "thinking", step: 1, of: 1 });
+      await client.run({ text: message, sessionId: saved?.turns.find((row) => row.role === "assistant_session")?.id || null, signal,
+        onSessionId: async (ownedId) => {
+          if (!saved?.turns.some((row) => row.role === "assistant_session"))
+            await append(id, { role: "assistant_session", id: ownedId });
+        },
+      });
+      const text = [...replies.values()].filter(Boolean).join("\n\n");
+      if (!text.trim()) throw new Error("The assistant returned an empty reply.");
+      const reply = { type: "say", text };
+      await append(id, { role: "event", ...reply, at: Date.now() });
+      send(reply);
+      send({ type: "end", ok: true, session: id });
+    } catch (error) {
+      if (!res.headersSent) {
+        if (!res.destroyed) json(res, 500, { error: error.message });
+        return true;
+      }
+      send({ type: "error", text: signal.aborted ? "Assistant stopped." : error.message });
+      send({ type: "end", ok: false, session: id });
+    } finally {
+      try { await client?.close(); } catch { blockedCli.add(id); }
+      activeCli.delete(id);
+      if (res.headersSent && !res.destroyed && !res.writableEnded) res.end();
+    }
+    return true;
+  }
+
   async function handle(req, res, url) {
     const p = url.pathname;
+    for (const [at, route] of cliRoutes) if (p === at || p === `${at}/sessions`) return route(req, res, url);
     if (musicRoutes && (p === "/api/chat/music" || p === "/api/chat/music/models")) return musicRoutes(req, res, url);
     for (const [at, r] of panelRoutes) if (p === at || p === `${at}/models`) return r(req, res, url);
-    const mine = scope !== "studio"
+    const mine = cli ? (p === base || p === `${base}/sessions`) : scope !== "studio"
       ? (p === base || p === `${base}/models`)
       : (p === "/api/chat" || p === "/api/chat/sessions" || p === "/api/chat/models");
     if (!mine) return false;
 
     /* THE ATTRIBUTION GATE, before the body is even read. */
-    if (!req.headers["x-aiplay-actor"] && !sameOriginBrowser(req)) {
+    if (cli && !localAssistantBrowser(req)) {
+      json(res, 403, { error: "Open Chat in Studio on this computer." });
+      return true;
+    }
+    if (!cli && !req.headers["x-aiplay-actor"] && !sameOriginBrowser(req)) {
       json(res, 400, { error: HELP_ACTOR });
       return true;
     }
@@ -269,7 +375,13 @@ export function createChatRoutes(deps = {}) {
     /* GET: the language models ComfyUI can load for chat, and the one in use.
      * POST {"model":"file"}: use that one from now on (saved in settings). */
     if (p === `${base}/models`) {
-      if (req.method === "GET") { json(res, 200, await chatModels.status()); return true; }
+      if (req.method === "GET") {
+        const status = await chatModels.status();
+        if (scope === "studio" && localAssistantBrowser(req)) status.assistants = Object.entries(ASSISTANTS)
+          .map(([id, label]) => ({ file: `cli:${id}`, label }));
+        json(res, 200, status);
+        return true;
+      }
       if (req.method !== "POST") { json(res, 405, { error: "GET or POST /api/chat/models" }); return true; }
       let body;
       try { body = await readBody(req); } catch { json(res, 400, { error: "that body is not JSON." }); return true; }
@@ -279,12 +391,13 @@ export function createChatRoutes(deps = {}) {
       return true;
     }
 
-    if (p === "/api/chat/sessions") {
+    if (p === "/api/chat/sessions" || (cli && p === `${base}/sessions`)) {
       if (req.method !== "GET") { json(res, 405, { error: "GET /api/chat/sessions" }); return true; }
       const id = url.searchParams.get("id");
       if (id) {
         if (!ID_RE.test(id)) { json(res, 400, { error: "bad session id" }); return true; }
         const s = await readSession(id);
+        if (cli && s) s.turns = s.turns.filter((row) => row.role !== "assistant_session");
         json(res, s ? 200 : 404, s || { error: "no such session" });
         return true;
       }
@@ -305,6 +418,7 @@ export function createChatRoutes(deps = {}) {
     if (!message) { json(res, 400, { error: "message is required" }); return true; }
     const wanted = b.session === undefined || b.session === null ? null : String(b.session);
     if (wanted && !ID_RE.test(wanted)) { json(res, 400, { error: "bad session id" }); return true; }
+    if (cli) return assistantTurn(res, message, wanted);
 
     const session = await sessionFor(wanted);
 

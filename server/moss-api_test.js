@@ -5,6 +5,8 @@ import { readFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { mossImageOptions, MOSS_IMAGE_ENGINE, MOSS_IMAGE_PRESET } from "./moss-image.js";
+import { mingImageGraph, mingImageOptions, resolveMingImageGraph, MING_IMAGE_ENGINE, MING_IMAGE_FILES, MING_IMAGE_PRESET } from "./ming-image.js";
+import { jobIdentity } from "./wildcards.js";
 import { QWEN_IMAGE_ENGINE } from "./qwen-status.js";
 import { QWEN_DRAFT } from "./qwen-image.js";
 import { applyPersona, personaFits } from "./personas.js";
@@ -14,8 +16,25 @@ const source = readFileSync(new URL("./index.js", import.meta.url), "utf8");
 const start = source.indexOf('if (p === "/api/image" && req.method === "POST")');
 const end = source.indexOf('if (p === "/api/', start + 20);
 const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
-const run = new AsyncFunction("d", `const { p,req,res,readBody,json,config,path,mossImageOptions,MOSS_IMAGE_ENGINE,MOSS_IMAGE_PRESET,mossImageStatus,QWEN_IMAGE_ENGINE,QWEN_DRAFT,hasWildcards,expand,personas,personaFits,applyPersona,pendingImagePrompt,pendingImagePrivate,pendingImageActor,pendingImageWild,prov,resolveRepeat,imageDupGuard,art,combinations,safetyRefusal,lineage,randomUUID,Math,assignedTo }=d; ${source.slice(start, end)}`);
-async function request(body, ready = true, custom = false) {
+const run = new AsyncFunction("d", `const { p,req,res,readBody,json,config,path,mossImageOptions,MOSS_IMAGE_ENGINE,MOSS_IMAGE_PRESET,mossImageStatus,mingImageOptions,MING_IMAGE_ENGINE,MING_IMAGE_PRESET,readMingImageGraph,engineDoor,QWEN_IMAGE_ENGINE,QWEN_DRAFT,hasWildcards,expand,personas,personaFits,applyPersona,pendingImagePrompt,pendingImagePrivate,pendingImageActor,pendingImageWild,prov,resolveRepeat,imageDupGuard,art,combinations,safetyRefusal,lineage,randomUUID,Math,assignedTo }=d; ${source.slice(start, end)}`);
+
+function mingFixture(graph, { renamed = false, runtime = true } = {}) {
+  const info = Object.fromEntries(Object.values(graph).map(node => [node.class_type, {}]));
+  if (runtime) info.TextEncodeMingImageEdit = {};
+  const overrides = {};
+  const shelf = [];
+  for (const [id, input, key] of [[1, "unet_name", "dit"], [2, "clip_name", "encoder"], [3, "vae_name", "vae"]]) {
+    const stock = MING_IMAGE_FILES[key];
+    const [folder, base] = stock.file.split("/");
+    const name = path.join("Ming", renamed ? key + ".safetensors" : base);
+    if (renamed) overrides[base] = name;
+    shelf.push({ folder, name, bytes: renamed ? 42 : stock.bytes });
+    info[graph[id].class_type] = { input: { required: { [input]: [[name]] } } };
+  }
+  return { shelf, info, overrides };
+}
+
+async function request(body, ready = true, custom = false, mingRuntime = true) {
   const queued = [], checked = [];
   const controlledMath = Object.create(Math); controlledMath.random = () => 0.25;
   const d = {
@@ -23,6 +42,15 @@ async function request(body, ready = true, custom = false) {
     json: (_, status, result) => ({ status, body: result }), path,
     config: { image: { engine: QWEN_IMAGE_ENGINE }, art: { size: 1024, steps: 4 }, inputDir: "input" },
     mossImageOptions, MOSS_IMAGE_ENGINE, MOSS_IMAGE_PRESET, QWEN_IMAGE_ENGINE, QWEN_DRAFT, assignedTo: () => custom ? "custom-cover" : null,
+    mingImageOptions, MING_IMAGE_ENGINE, MING_IMAGE_PRESET, engineDoor: {},
+    readMingImageGraph: async options => {
+      const graph = mingImageGraph(options);
+      const fixture = mingFixture(graph, { runtime: mingRuntime });
+      if (!ready) fixture.shelf = [];
+      const resolved = resolveMingImageGraph(graph, fixture);
+      checked.push(resolved);
+      return resolved;
+    },
     mossImageStatus: async ({ options } = {}) => { checked.push(options); return { mossRecipe: "fixture-recipe", ready, missingFiles: [], missingNodes: [], runtimeReady: ready, filesReady: true, error: ready ? null : "Native MOSS runtime unavailable" }; },
     hasWildcards: () => false, expand: prompt => ({ prompt, choices: [] }), personas: { get: async () => null }, personaFits, applyPersona,
     pendingImagePrompt: new Map(), pendingImagePrivate: new Map(), pendingImageActor: new Map(), pendingImageWild: new Map(), randomUUID,
@@ -74,4 +102,46 @@ test("all explicit acceleration recipes survive validation, queueing and the API
   }
   const notReady = await request({prompt:"A lighthouse",mossPreset:"spectrum-manual-h1"},false);
   assert.equal(notReady.queued.length,0);
+});
+
+test("Ming queues the native text-to-image recipe with the requested transparency and seed", async () => {
+  const result = await request({ prompt: 'A green poster reading "After Hours"', engine: MING_IMAGE_ENGINE,
+    transparent: true, seed: 42, width: 1024, height: 1280, count: 2 });
+  assert.equal(result.status, 200);
+  const { seed, video } = result.queued[0];
+  assert.equal(video.steps, 12);
+  assert.equal(video.cfg, 1);
+  const graph = mingImageGraph({ ...video, seed });
+  assert.match(graph[4].inputs.text, /^RGBA, 4-channel, transparent background/);
+  assert.deepEqual(graph[7].inputs, { width: 1024, height: 1280, batch_size: 2 });
+  assert.equal(graph[8].inputs.noise_seed, 42);
+  assert.equal(graph[10].inputs.sampler_name, "euler");
+  assert.equal(graph[6].inputs.scheduler, "simple");
+  assert.equal(graph[11].class_type, "SamplerCustomAdvanced");
+  assert.deepEqual(graph[13].inputs.images, ["12", 0]);
+  assert.equal(graph[15].class_type, "SaveImage");
+  assert.notEqual(jobIdentity({ ...video, seed }), jobIdentity({ ...video, seed, transparent: false }));
+  const missing = await request({ prompt: "Poster", engine: MING_IMAGE_ENGINE }, false);
+  assert.equal(missing.body.needsModel, MING_IMAGE_ENGINE);
+  const old = await request({ prompt: "Poster", engine: MING_IMAGE_ENGINE }, true, false, false);
+  assert.equal(old.status, 400);
+  assert.match(old.body.error, /Update ComfyUI/);
+  assert.equal(old.queued.length, 0);
+  for (const extra of [{ refImages: ["x.png"] }, { cfg: 2 }, { width: 1001 }, { dit: "other.safetensors" }]) {
+    const invalid = await request({ prompt: "Poster", engine: MING_IMAGE_ENGINE, ...extra });
+    assert.equal(invalid.status, 400);
+    assert.equal(invalid.queued.length, 0);
+  }
+});
+
+test("Ming binds all three nested stock files or configured stand-ins to the graph", () => {
+  const graph = mingImageGraph({ prompt: "Poster" });
+  for (const renamed of [false, true]) {
+    const fixture = mingFixture(graph, { renamed });
+    const resolved = resolveMingImageGraph(graph, fixture);
+    assert.deepEqual([resolved[1].inputs.unet_name, resolved[2].inputs.clip_name, resolved[3].inputs.vae_name],
+      fixture.shelf.map(file => file.name));
+    fixture.info.VAELoader.input.required.vae_name = [[]];
+    assert.throws(() => resolveMingImageGraph(graph, fixture), /ComfyUI cannot see the Ming Image file/);
+  }
 });

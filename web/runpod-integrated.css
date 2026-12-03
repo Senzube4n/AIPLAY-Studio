@@ -22,6 +22,7 @@
 .runpod-fields .sel2 { min-width: 0; }
 /* The local engine's own controls step aside while the form renders on the Pod. */
 .runpod-target #imgQwenStatus, .runpod-target #imgQwenOptions, .runpod-target #imgQwenOptionsNote { display: none !important; }
+.runpod-target [data-engineonly="ming-image"] { display: none !important; }
 .runpod-target #vidModelRow, .runpod-target #vidLoraRow, .runpod-target #vidQualityRow { display: none !important; }
 .runpod-account { margin-top: 16px; border-top: 1px solid var(--edge); padding-top: 12px; }
 .runpod-models { margin-top: 16px; border-top: 1px solid var(--edge); padding-top: 12px; }

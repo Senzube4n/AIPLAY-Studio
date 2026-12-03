@@ -37,6 +37,9 @@
   display: flex; flex-direction: column;
   flex: 1 1 auto; min-height: 0;
   gap: 10px;
+  --chat-panel-radius: 8px;
+  --chat-control-radius: 5px;
+  --chat-detail-radius: 3px;
 }
 
 .chat-wrap {
@@ -45,7 +48,31 @@
   gap: 10px;
 }
 
-.chat-bar { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+#chat > .stagehead {
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--hair);
+}
+#chat > .stagehead > .infobtn { margin-left: 0; }
+#chatHead { margin-right: auto; overflow-wrap: anywhere; }
+.chat-model {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: 0;
+  min-width: 0;
+}
+.chat-model .sel2 {
+  min-height: 30px;
+  min-width: 0;
+  max-width: 230px;
+  border-radius: var(--chat-control-radius);
+}
+
+.chat-bar { display: flex; gap: 8px 12px; align-items: center; flex-wrap: wrap; }
+#chatConnection { min-width: 0; overflow-wrap: anywhere; }
+#chatConnection a { color: var(--primary); text-underline-offset: 2px; }
 /* `.chat-bar` wrapping was never enough on its own: this group is itself a flex
    row, and MEASURED AT 380px it kept the label, a 260px select and the New chat
    button on one line and hung the button 36px off the right edge of the panel.
@@ -54,14 +81,15 @@
   margin-left: auto; display: flex; gap: 8px; align-items: center;
   flex-wrap: wrap; min-width: 0;
 }
-.chat-bar select { max-width: 260px; min-width: 0; }
+.chat-right .sel2 { max-width: min(260px, 100%); min-width: 0; min-height: 30px; }
+.chat-right .edtool { min-height: 30px; }
 
 /* ── the transcript ───────────────────────────────────────────────────────── */
 
 .chat-scroll {
   flex: 1 1 auto; min-height: 200px;
   overflow-y: auto; overscroll-behavior: contain;
-  border: 1px solid var(--edge); border-radius: 10px;
+  border: 1px solid var(--hair); border-radius: var(--chat-panel-radius);
   background: var(--panel);
   padding: 20px 18px 14px;
 }
@@ -130,7 +158,7 @@
 .chat-md code {
   font-family: var(--mono); font-size: .88em;
   background: rgba(128, 128, 128, .16);
-  border: 1px solid var(--edge); border-radius: 4px;
+  border: 1px solid var(--edge); border-radius: var(--chat-detail-radius);
   padding: 1px 5px;
   overflow-wrap: anywhere;
 }
@@ -328,7 +356,9 @@
 
 .chat-input {
   display: flex; align-items: flex-end; gap: 8px;
-  border: 1px solid var(--edge); border-radius: 12px;
+  border: 1px solid var(--hair);
+  border-top-color: var(--edge-s);
+  border-radius: var(--chat-panel-radius);
   background: var(--panel);
   padding: 7px 8px 7px 13px;
 }
@@ -343,7 +373,17 @@
 }
 .chat-input textarea:focus { outline: none; border-color: transparent; }
 .chat-btns { flex: 0 0 auto; display: flex; gap: 6px; align-items: center; }
-.chat-send { flex: 0 0 auto; margin: 0; padding: 8px 20px; font-size: 12.5px; }
+.chat-btns .ptbtn { width: 34px; height: 34px; flex-basis: 34px; border-radius: var(--chat-control-radius); }
+.chat-btns .edtool { min-height: 34px; }
+.chat-send {
+  flex: 0 0 auto;
+  min-height: 34px;
+  margin: 0;
+  padding: 8px 20px;
+  border-radius: var(--chat-control-radius);
+  background: var(--primary);
+  font-size: 12.5px;
+}
 
 .chat-foot { display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap; }
 .chat-keys { margin-left: auto; font-family: var(--mono); font-size: 9.5px; color: var(--ghost); }
@@ -386,7 +426,7 @@
 .chat-can em.chat-pagetag { color: var(--primary); }
 /* The mic beside Send (web/voice.js): red and pulsing while it records. */
 .chat-mic {
-  flex: 0 0 auto; width: 34px; height: 34px; border-radius: 50%; display: grid; place-items: center; cursor: pointer;
+  flex: 0 0 auto; width: 34px; height: 34px; border-radius: var(--chat-control-radius); display: grid; place-items: center; cursor: pointer;
   background: none; color: var(--dim); border: 1px solid var(--edge); padding: 0;
 }
 .chat-mic:hover { border-color: var(--edge-s); color: var(--ink); }
@@ -417,9 +457,17 @@
    the buttons drop under the box and the box gets the whole width, which is
    what every phone keyboard does and the only arrangement that stays usable. */
 @media (max-width: 560px) {
+  #chat > .stagehead { display: grid; grid-template-columns: max-content minmax(0, 1fr) max-content; }
+  #chat > .stagehead > .infobtn { grid-column: 3; grid-row: 1; }
+  .chat-model { grid-column: 1 / -1; display: grid; grid-template-columns: 6rem minmax(0, 1fr); }
+  .chat-model .sel2 { width: 100%; max-width: none; }
+  .chat-right { width: 100%; }
+  .chat-right .sel2 { flex: 1 1 6rem; }
   .chat-input { flex-direction: column; align-items: stretch; padding: 8px 10px; }
   .chat-input textarea { width: 100%; }
-  .chat-btns { justify-content: flex-end; }
+  .chat-btns { position: relative; justify-content: flex-end; flex-wrap: wrap; }
+  .chat-btns .ptools { position: static; }
+  .chat-btns .ptpop { width: min(360px, 100%); }
   .chat-send { flex: 1 1 auto; }
   .chat-keys { margin-left: 0; flex-basis: 100%; }
 }

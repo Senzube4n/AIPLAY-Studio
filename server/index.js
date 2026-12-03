@@ -69,6 +69,7 @@ import { qwenImageGraph, QWEN_IMAGE_PRESET, QWEN_DRAFT, QWEN_IMAGE_FILES, qwenIm
 import { validateVideoLoras } from "./video-lora-validation.js";
 import { qwenImageStatus, stageQwenReferences, QWEN_IMAGE_ENGINE } from "./qwen-status.js";
 import { mossImageOptions, MOSS_IMAGE_ENGINE, MOSS_IMAGE_PRESET } from "./moss-image.js";
+import { MING_IMAGE_ENGINE, MING_IMAGE_PRESET, mingImageOptions, readMingImageGraph } from "./ming-image.js";
 import { mossImageStatus } from "./moss-status.js";
 import { mossGenerationProvenance } from "./moss-provenance.js";
 import { createEngineRoutes } from "./engine/routes.js";
@@ -9151,12 +9152,16 @@ const server = http.createServer(async (req, res) => {
       if (b.imageEngine !== undefined) {
         /* config.js's own check for the saved value (the covers' list minus "checkpoint"). */
         if (!PREF_PATHS.find(([g, k]) => g === "image" && k === "engine")[2](b.imageEngine)) {
-          return json(res, 400, { error: "imageEngine must be flux2 | zimage | zimage-base | anima | ideogram4 | krea2 | qwen-image-2.1 | moss-image (your own model file is picked per picture)" });
+          return json(res, 400, { error: "imageEngine must be flux2 | zimage | zimage-base | anima | ideogram4 | krea2 | qwen-image-2.1 | moss-image | ming-image (your own model file is picked per picture)" });
         }
       }
       if (b.engine !== undefined) {
-        if (!["flux2", "zimage", "zimage-base", "anima", "ideogram4", "krea2", "qwen-image-2.1", "moss-image", "checkpoint"].includes(b.engine)) {
-          return json(res, 400, { error: "engine must be flux2 | zimage | zimage-base | anima | ideogram4 | krea2 | qwen-image-2.1 | moss-image | checkpoint" });
+        if (!["flux2", "zimage", "zimage-base", "anima", "ideogram4", "krea2", "qwen-image-2.1", "moss-image", "ming-image", "checkpoint"].includes(b.engine)) {
+          return json(res, 400, { error: "engine must be flux2 | zimage | zimage-base | anima | ideogram4 | krea2 | qwen-image-2.1 | moss-image | ming-image | checkpoint" });
+        }
+        if (b.engine === MING_IMAGE_ENGINE) {
+          try { await readMingImageGraph({ prompt: "Cover readiness check" }, { config, engine: engineDoor }); }
+          catch (err) { return json(res, 400, { error: err.message, ...(err.needsModel ? { needsModel: err.needsModel } : {}) }); }
         }
         if (b.engine === MOSS_IMAGE_ENGINE) {
           const readiness = await mossImageStatus();
@@ -10036,7 +10041,7 @@ const server = http.createServer(async (req, res) => {
        * the machine's pick from the disk when nobody chose (machineDefaults). */
       if (!b.engine && typeof machineDefaults === "function") await machineDefaults().catch(() => null);
       const engine = b.engine || config.image.engine;
-      if (!["flux2", "zimage", "zimage-base", "anima", "ideogram4", "krea2", "qwen-image-2.1", "moss-image", "checkpoint"].includes(engine)) return json(res, 400, { error: `Unknown image engine: ${engine}.` });
+      if (!["flux2", "zimage", "zimage-base", "anima", "ideogram4", "krea2", "qwen-image-2.1", "moss-image", "ming-image", "checkpoint"].includes(engine)) return json(res, 400, { error: `Unknown image engine: ${engine}.` });
       /* FAST DRAFT (QWEN_DRAFT in qwen-image.js): Viggle's 5-step turbo LoRA on
        * Qwen Image 2.1, about 3x quicker and worse at small text. Refused, never
        * ignored, on any other engine; the base-only cases (transparent, more
@@ -10046,6 +10051,16 @@ const server = http.createServer(async (req, res) => {
       if (b.draft !== undefined && typeof b.draft !== "boolean") return json(res, 400, { error: QWEN_DRAFT.refusals.type });
       if (b.draft === true && engine !== QWEN_IMAGE_ENGINE) return json(res, 400, { error: QWEN_DRAFT.refusals.engine, draftRefused: "engine" });
       if (b.mossPreset !== undefined && engine !== MOSS_IMAGE_ENGINE) return json(res, 400, { error: "mossPreset is only supported by the MOSS-Image engine." });
+      if (engine === MING_IMAGE_ENGINE) {
+        if (config.remoteOnly) return json(res, 400, { error: "Choose Local Studio to render with Ming Image." });
+        try {
+          const options = mingImageOptions({ ...b, seed: b.seed ?? 0 });
+          await readMingImageGraph(options, { config, engine: engineDoor });
+          const { width, height, count, steps } = options;
+          Object.assign(b, { width, height, count, steps, cfg: MING_IMAGE_PRESET.cfg,
+            sampler: MING_IMAGE_PRESET.sampler, scheduler: MING_IMAGE_PRESET.scheduler });
+        } catch (err) { return json(res, 400, { error: err.message, ...(err.needsModel ? { needsModel: err.needsModel } : {}) }); }
+      }
       let mossRecipe;
       if (engine === MOSS_IMAGE_ENGINE) {
         if (assignedTo("cover")) return json(res, 400, { error: "MOSS-Image needs its native workflow. Unassign the custom Cover workflow in Settings first." });
@@ -10343,7 +10358,7 @@ const server = http.createServer(async (req, res) => {
           cfg: Number.isFinite(b.cfg) ? Math.min(Math.max(Number(b.cfg), 1), 15) : undefined,
           refSizing: engine === QWEN_IMAGE_ENGINE ? b.refSizing : undefined,
           refResolution: engine === QWEN_IMAGE_ENGINE ? b.refResolution : undefined,
-          transparent: engine === QWEN_IMAGE_ENGINE ? b.transparent : undefined,
+          transparent: engine === QWEN_IMAGE_ENGINE || engine === MING_IMAGE_ENGINE ? b.transparent : undefined,
           /* Fast draft rides to art.js's qwenOptions and on to the picture's
            * provenance (draft: true and the LoRA). Absent unless asked for, so
            * every other render's job is unchanged. */
@@ -10371,6 +10386,7 @@ const server = http.createServer(async (req, res) => {
           steps: (() => {
             if (engine === MOSS_IMAGE_ENGINE) return b.steps ?? MOSS_IMAGE_PRESET.steps;
             if (engine === QWEN_IMAGE_ENGINE) return b.steps ?? QWEN_IMAGE_PRESET.steps;
+            if (engine === MING_IMAGE_ENGINE) return b.steps;
             const zimage = engine === "zimage" || engine === "zimage-base";
             const asked = Number(b.steps);
             if (!(asked > 0)) return zimage ? undefined : Math.min(Math.max(config.art.steps, 1), 30);
@@ -10398,8 +10414,8 @@ const server = http.createServer(async (req, res) => {
             ? Math.min(Math.round(Number(b.clipSkip)), 12) : undefined,
           /* The checkpoint and Anima take a sampler and schedule (animaGraph reads
            * them); the other engines' graphs fix their own. */
-          sampler: (engine === "checkpoint" || engine === "anima" || engine === QWEN_IMAGE_ENGINE || engine === MOSS_IMAGE_ENGINE) && typeof b.sampler === "string" ? b.sampler.slice(0, 40) : undefined,
-          scheduler: (engine === "checkpoint" || engine === "anima" || engine === QWEN_IMAGE_ENGINE || engine === MOSS_IMAGE_ENGINE) && typeof b.scheduler === "string" ? b.scheduler.slice(0, 40) : undefined,
+          sampler: (engine === "checkpoint" || engine === "anima" || engine === QWEN_IMAGE_ENGINE || engine === MOSS_IMAGE_ENGINE || engine === MING_IMAGE_ENGINE) && typeof b.sampler === "string" ? b.sampler.slice(0, 40) : undefined,
+          scheduler: (engine === "checkpoint" || engine === "anima" || engine === QWEN_IMAGE_ENGINE || engine === MOSS_IMAGE_ENGINE || engine === MING_IMAGE_ENGINE) && typeof b.scheduler === "string" ? b.scheduler.slice(0, 40) : undefined,
           refImages,
         },
       };
@@ -10417,6 +10433,7 @@ const server = http.createServer(async (req, res) => {
         width: shot.video.width, height: shot.video.height,
         steps: shot.video.steps, cfg: shot.video.cfg, refImages,
         ...(engine === MOSS_IMAGE_ENGINE ? { mossPreset: b.mossPreset } : {}),
+        ...(engine === MING_IMAGE_ENGINE ? { transparent: b.transparent === true } : {}),
         ...(engine === QWEN_IMAGE_ENGINE ? { refSizing: b.refSizing, refResolution: b.refResolution, transparent: b.transparent, dit: b.dit, encoder: b.encoder, vae: b.vae, draft: b.draft === true } : {}),
       };
       let dupNote = null;

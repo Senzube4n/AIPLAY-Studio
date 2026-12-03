@@ -16,6 +16,9 @@ const SAFE_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
 const CODEX_DISABLED = ['shell_tool', 'unified_exec', 'multi_agent', 'apps', 'hooks', 'plugins',
   'goals', 'view_image', 'js_repl', 'apply_patch_freeform', 'browser_use', 'computer_use',
   'image_generation', 'remote_plugin', 'code_mode', 'shell_snapshot', 'skill_mcp_dependency_install'];
+const CHAT_CODEX_CONFIG = { 'features.memories': false, project_doc_max_bytes: 0 };
+const CHAT_CLAUDE_FLAGS = ['--safe-mode', '--disable-slash-commands', '--system-prompt', '--disallowedTools'];
+const CHAT_INSTRUCTIONS = 'You are a text assistant in AIPLAY Studio Chat. Reply in text using only the conversation.';
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 const deferred = () => {
   let resolve, reject;
@@ -37,17 +40,26 @@ async function installed(file, executable = true, platform = process.platform) {
   try { return (await stat(file)).isFile() && (await access(file, executable && platform !== 'win32' ? constants.X_OK : constants.R_OK), true); }
   catch { return false; }
 }
-async function bundledWindowsCodex(localAppData) {
-  if (!localAppData || !path.isAbsolute(localAppData)) return null;
-  const root = path.join(localAppData, 'OpenAI', 'Codex', 'bin');
-  let directory; try { directory = await opendir(root); } catch { return null; }
-  let count = 0, newest = null;
-  // Installed desktop builds use direct hash directories. Never recurse, run
-  // candidates, inspect auth/config or scan the rest of the application data.
-  for await (const entry of directory) {
-    if (++count > 128) return null;
-    if (!entry.isDirectory() || !/^[a-f0-9]{8,64}$/i.test(entry.name)) continue;
-    const command = path.join(root, entry.name, 'codex.exe');
+const BUILD_HASH = /^[a-f0-9]{8,64}$/i;
+async function bundledWindowsCli(appData, folders, levels, executable) {
+  if (!appData || !path.isAbsolute(appData)) return null;
+  let candidates = [path.join(appData, ...folders)];
+  // Inspect the desktop installers' version/hash folders only.
+  for (const pattern of levels) {
+    const next = [];
+    let count = 0;
+    for (const candidate of candidates) {
+      let directory; try { directory = await opendir(candidate); } catch { continue; }
+      for await (const entry of directory) {
+        if (++count > 128) return null;
+        if (entry.isDirectory() && pattern.test(entry.name)) next.push(path.join(candidate, entry.name));
+      }
+    }
+    candidates = next;
+  }
+  let newest = null;
+  for (const candidate of candidates) {
+    const command = path.join(candidate, executable);
     if (!await installed(command, true, 'win32')) continue;
     const info = await stat(command).catch(() => null);
     if (info && (!newest || info.mtimeMs > newest.mtimeMs || info.mtimeMs === newest.mtimeMs && command < newest.command))
@@ -81,8 +93,10 @@ export async function discoverProviders({ env = process.env, home = os.homedir()
         if (await installed(file, false)) { out[provider] = { command: process.execPath, args: [file] }; break; }
       }
     }
-    if (!out[provider] && provider === 'codex' && platform === 'win32') {
-      const bundled = await bundledWindowsCodex(env.LOCALAPPDATA);
+    if (!out[provider] && platform === 'win32') {
+      const bundled = provider === 'codex'
+        ? await bundledWindowsCli(env.LOCALAPPDATA, ['OpenAI', 'Codex', 'bin'], [BUILD_HASH], 'codex.exe')
+        : await bundledWindowsCli(env.APPDATA, ['Claude', 'claude-code'], [/^\d+\.\d+\.\d+$/, BUILD_HASH], 'claude.exe');
       if (bundled) out[provider] = bundled;
     }
   }
@@ -150,18 +164,19 @@ function transport(child, onLine, onFailure) {
 function codexConfig(mcp) {
   return { ...Object.fromEntries(CODEX_DISABLED.map(n => [`features.${n}`, false])),
     web_search: 'disabled', sandbox_mode: 'read-only', approval_policy: 'never',
-    mcp_servers: { aiplay_daw: { command: mcp.command, args: mcp.args, env: mcp.env, required: true, enabled: true,
-      default_tools_approval_mode: 'approve' } } }; // The facade still owns render/delete approval.
+    mcp_servers: mcp ? { aiplay_daw: { command: mcp.command, args: mcp.args, env: mcp.env, required: true, enabled: true,
+      default_tools_approval_mode: 'approve' } } : {} }; // The facade still owns render/delete approval.
 }
 
-export function createAssistantClient({ provider, executable, cwd, mcp, onEvent = () => {}, spawnFn = spawn }) {
+export function createAssistantClient({ provider, executable, cwd, mcp, textOnly = false, onEvent = () => {}, spawnFn = spawn }) {
   if (!['codex', 'claude'].includes(provider)) throw failure('Choose Codex or Claude Code.');
   const exe = descriptor(executable);
-  if (!path.isAbsolute(cwd || '') || !mcp || !path.isAbsolute(mcp.command || '') || !Array.isArray(mcp.args)
-      || mcp.args.some(a => typeof a !== 'string' || a.includes('\0')) || /[\0\r\n]/.test(mcp.command))
+  if (!path.isAbsolute(cwd || '') || (textOnly ? mcp != null
+    : !mcp || !path.isAbsolute(mcp.command || '') || !Array.isArray(mcp.args)
+      || mcp.args.some(a => typeof a !== 'string' || a.includes('\0')) || /[\0\r\n]/.test(mcp.command)))
     throw failure('The assistant workspace or guarded MCP command is invalid.');
-  const guarded = { command: mcp.command, args: [...mcp.args], env: { ...(mcp.env || {}) } };
-  if (Object.entries(guarded.env).some(([k, v]) => !/^[A-Za-z_][A-Za-z0-9_]*$/.test(k) || typeof v !== 'string' || v.includes('\0')))
+  const guarded = textOnly ? null : { command: mcp.command, args: [...mcp.args], env: { ...(mcp.env || {}) } };
+  if (Object.entries(guarded?.env || {}).some(([k, v]) => !/^[A-Za-z_][A-Za-z0-9_]*$/.test(k) || typeof v !== 'string' || v.includes('\0')))
     throw failure('The guarded MCP environment is invalid.');
   let channel = null, active = null, authenticated = false, closing = false, sequence = 0, boundSession = null, connectPromise = null, runReserved = false;
   let disabledMcpNames = [], disabledPluginNames = [];
@@ -218,7 +233,7 @@ export function createAssistantClient({ provider, executable, cwd, mcp, onEvent 
       const item = p.item || {};
       if (item.type === 'agentMessage' && m.method === 'item/completed') emit({ type: 'message', id: String(item.id), text: String(item.text || '') });
       else if (item.type === 'mcpToolCall') {
-        if (item.server !== 'aiplay_daw') throw failure('Codex attempted a tool outside this DAW session.');
+        if (textOnly || item.server !== 'aiplay_daw') throw failure('Codex attempted an unavailable tool.');
         emit({ type: 'tool', name: String(item.tool), status: String(item.status || (m.method === 'item/started' ? 'inProgress' : 'unknown')) });
       } else if (!['agentMessage', 'userMessage', 'reasoning', 'plan'].includes(item.type))
         throw failure('Codex attempted a capability outside this DAW session.');
@@ -239,8 +254,9 @@ export function createAssistantClient({ provider, executable, cwd, mcp, onEvent 
         const help = await smallCommand(exe, provider === 'codex' ? ['app-server', '--help'] : ['--help'], cwd, spawnFn);
         if (closing) throw failure('The assistant session is closed.');
         const required = provider === 'codex' ? ['--strict-config', '--listen']
-          : ['--output-format', '--verbose', '--include-partial-messages', '--mcp-config', '--strict-mcp-config', '--tools', '--allowedTools', '--resume', '--settings'];
-        if (help.code !== 0 || required.some(flag => !help.text.includes(flag))) throw failure('Update the installed CLI: it does not support the scoped DAW connection.', 'ASSISTANT_UNAVAILABLE');
+          : ['--output-format', '--verbose', '--include-partial-messages', '--mcp-config', '--strict-mcp-config', '--tools', '--allowedTools', '--resume', '--settings',
+            ...(textOnly ? CHAT_CLAUDE_FLAGS : [])];
+        if (help.code !== 0 || required.some(flag => !help.text.includes(flag))) throw failure('Update the installed CLI to use this assistant connection.', 'ASSISTANT_UNAVAILABLE');
         if (provider === 'claude') {
           const auth = await smallCommand(exe, ['auth', 'status'], cwd, spawnFn);
           let a; try { a = JSON.parse(auth.text); } catch { throw failure('Claude Code did not return a supported sign-in check.'); }
@@ -249,14 +265,14 @@ export function createAssistantClient({ provider, executable, cwd, mcp, onEvent 
         } else {
           // Clear inherited MCP servers before any thread exists. Secrets for
           // the guarded server are sent later over stdin, never on argv.
-          const initial = { ...Object.fromEntries(CODEX_DISABLED.map(n => [`features.${n}`, false])),
-            web_search: 'disabled', sandbox_mode: 'read-only', approval_policy: 'never', mcp_servers: {} };
+          const initial = { ...codexConfig(null), ...(textOnly ? CHAT_CODEX_CONFIG : {}) };
           const args = ['app-server', '--listen', 'stdio://', '--strict-config', ...Object.entries(initial).flatMap(([k, v]) => ['-c', `${k}=${JSON.stringify(v)}`])];
           const open = async extra => {
             const owned = transport(launch(exe, [...args, ...extra], cwd, spawnFn), codexLine, rejectPending);
             channel = owned;
             owned.closed.then(() => { if (channel === owned) { authenticated = false; rejectPending(failure('The Codex connection closed before the turn settled.')); } });
-            await rpc('initialize', { clientInfo: { name: 'aiplay_daw', title: 'AIPLAY DAW assistant', version: '0.1.0' } });
+            await rpc('initialize', { clientInfo: { name: textOnly ? 'aiplay_chat' : 'aiplay_daw',
+              title: textOnly ? 'AIPLAY Chat assistant' : 'AIPLAY DAW assistant', version: '0.1.0' } });
             owned.write({ method: 'initialized', params: {} });
             return (await rpc('config/read', { includeLayers: false })).config;
           };
@@ -279,9 +295,10 @@ export function createAssistantClient({ provider, executable, cwd, mcp, onEvent 
           }
           if (!config || CODEX_DISABLED.some(n => config.features?.[n] !== false) || config.web_search !== 'disabled'
               || config.sandbox_mode !== 'read-only' || config.approval_policy !== 'never'
+              || (textOnly && (config.features.memories !== false || config.project_doc_max_bytes !== 0))
               || Object.values(config.mcp_servers || {}).some(s => s.enabled !== false)
               || Object.values(config.plugins || {}).some(p => p.enabled !== false))
-            throw failure('This Codex configuration cannot enforce a DAW-only session.', 'ASSISTANT_UNAVAILABLE');
+            throw failure('This Codex configuration cannot isolate the assistant session.', 'ASSISTANT_UNAVAILABLE');
           const a = await rpc('account/read', { refreshToken: false });
           authenticated = !!a?.account;
         }
@@ -319,10 +336,11 @@ export function createAssistantClient({ provider, executable, cwd, mcp, onEvent 
       if (provider === 'codex') {
         const result = await rpc(sessionId ? 'thread/resume' : 'thread/start', {
           ...(sessionId ? { threadId: sessionId, excludeTurns: true } : {}), cwd, sandbox: 'read-only', approvalPolicy: 'never',
-          config: { ...codexConfig(guarded),
-            mcp_servers: { ...Object.fromEntries(disabledMcpNames.filter(n => n !== 'aiplay_daw').map(n => [n, { enabled: false }])), ...codexConfig(guarded).mcp_servers },
+          config: { ...codexConfig(guarded), ...(textOnly ? CHAT_CODEX_CONFIG : {}),
+            mcp_servers: { ...Object.fromEntries(disabledMcpNames.filter(n => textOnly || n !== 'aiplay_daw').map(n => [n, { enabled: false }])), ...codexConfig(guarded).mcp_servers },
             plugins: Object.fromEntries(disabledPluginNames.map(n => [n, { enabled: false }])),
-          }, developerInstructions: 'Work only through the aiplay_daw MCP server for the open DAW project. Do not access the filesystem, shell, browser, other applications or other projects.',
+          }, developerInstructions: textOnly ? CHAT_INSTRUCTIONS
+            : 'Work only through the aiplay_daw MCP server for the open DAW project. Do not access the filesystem, shell, browser, other applications or other projects.',
         });
         const id = result?.thread?.id;
         if (!SAFE_ID.test(id || '') || (sessionId && id !== sessionId)) throw failure('Codex returned a different assistant session.');
@@ -335,11 +353,11 @@ export function createAssistantClient({ provider, executable, cwd, mcp, onEvent 
         // Keep those only when their runtime confirms disabled with no tools;
         // an extra live/unknown connection must never reach inference.
         const rows = Array.isArray(inventory.data) ? inventory.data : [];
-        const own = rows.filter(s => s.name === 'aiplay_daw');
-        if (inventory.nextCursor || !Array.isArray(inventory.data) || own.length !== 1
-            || own[0].runtimeStatus !== 'connected' || own[0].toolsError || !Object.keys(own[0].tools || {}).length
-            || rows.some(s => s.name !== 'aiplay_daw' && (s.runtimeStatus !== 'disabled' || s.toolsError || Object.keys(s.tools || {}).length)))
-          throw failure('Codex could not verify the guarded DAW tools.');
+        const own = textOnly ? [] : rows.filter(s => s.name === 'aiplay_daw');
+        if (inventory.nextCursor || !Array.isArray(inventory.data)
+            || (!textOnly && (own.length !== 1 || own[0].runtimeStatus !== 'connected' || own[0].toolsError || !Object.keys(own[0].tools || {}).length))
+            || rows.some(s => !own.includes(s) && (s.runtimeStatus !== 'disabled' || s.toolsError || Object.keys(s.tools || {}).length)))
+          throw failure(textOnly ? 'Codex could not verify text-only Chat.' : 'Codex could not verify the guarded DAW tools.');
         if (turn.cancelRequested || signal?.aborted) throw aborted();
         const started = await rpc('turn/start', { threadId: id, cwd, approvalPolicy: 'never', sandboxPolicy: { type: 'readOnly', networkAccess: false }, input: [{ type: 'text', text }] });
         if (!started?.turn?.id) throw failure('Codex did not acknowledge its turn.');
@@ -350,11 +368,14 @@ export function createAssistantClient({ provider, executable, cwd, mcp, onEvent 
         // Environment placeholders keep the guarded server's capability token
         // out of argv. Claude expands these in its documented MCP JSON format.
         const env = { ...process.env }, serverEnv = {};
-        Object.entries(guarded.env).forEach(([key, value], i) => { const variable = `AIPLAY_DAW_BRIDGE_${i}`; env[variable] = value; serverEnv[key] = '${' + variable + '}'; });
-        const server = { type: 'stdio', command: guarded.command, args: guarded.args, env: serverEnv };
+        if (textOnly) env.CLAUDE_CODE_DISABLE_AUTO_MEMORY = '1';
+        Object.entries(guarded?.env || {}).forEach(([key, value], i) => { const variable = `AIPLAY_DAW_BRIDGE_${i}`; env[variable] = value; serverEnv[key] = '${' + variable + '}'; });
+        const mcpServers = guarded ? { aiplay_daw: { type: 'stdio', command: guarded.command, args: guarded.args, env: serverEnv } } : {};
         const args = ['-p', '--output-format', 'stream-json', '--verbose', '--include-partial-messages',
-          '--strict-mcp-config', '--mcp-config', JSON.stringify({ mcpServers: { aiplay_daw: server } }),
-          '--tools', '', '--allowedTools', 'mcp__aiplay_daw__*', '--permission-mode', 'default',
+          '--strict-mcp-config', '--mcp-config', JSON.stringify({ mcpServers }),
+          '--tools', '', ...(guarded ? ['--allowedTools', 'mcp__aiplay_daw__*']
+            : ['--safe-mode', '--disable-slash-commands', '--system-prompt', CHAT_INSTRUCTIONS, '--disallowedTools', 'mcp__*']),
+          '--permission-mode', 'default',
           '--settings', JSON.stringify({ disableAllHooks: true }), ...(sessionId ? ['--resume', sessionId] : [])];
         let terminal = null, seenId = sessionId, initialized = false, streamId = 'message';
         const calls = new Map();
@@ -367,22 +388,26 @@ export function createAssistantClient({ provider, executable, cwd, mcp, onEvent 
           }
           if (!seenId && ['assistant', 'stream_event', 'result'].includes(m.type)) throw failure('Claude emitted a turn without a durable session ID.');
           if (m.type === 'system' && m.subtype === 'init') {
-            if (!Array.isArray(m.mcp_servers) || m.mcp_servers.length !== 1 || m.mcp_servers[0].name !== 'aiplay_daw'
-                || m.mcp_servers[0].status !== 'connected' || !Array.isArray(m.tools)
-                || m.tools.some(name => !name.startsWith('mcp__aiplay_daw__')))
-              throw failure('Claude did not isolate the guarded DAW tools.');
+            if (!Array.isArray(m.mcp_servers) || m.mcp_servers.length !== (textOnly ? 0 : 1)
+                || (!textOnly && (m.mcp_servers[0].name !== 'aiplay_daw' || m.mcp_servers[0].status !== 'connected'))
+                || !Array.isArray(m.tools) || m.tools.some(name => textOnly || !name.startsWith('mcp__aiplay_daw__')))
+              throw failure('Claude did not isolate the assistant tool scope.');
             initialized = true;
           }
           if (!initialized && ['assistant', 'stream_event', 'result'].includes(m.type)) throw failure('Claude emitted output before verifying the DAW connection.');
           if (m.type === 'stream_event' && m.event?.type === 'message_start' && m.event.message?.id) streamId = m.event.message.id;
           if (m.type === 'stream_event' && m.event?.type === 'content_block_delta' && m.event.delta?.type === 'text_delta')
             emit({ type: 'delta', id: String(streamId), text: String(m.event.delta.text || '') });
-          if (m.type === 'assistant') for (const b of m.message?.content || []) {
-            if (b.type === 'text') emit({ type: 'message', id: String(m.message.id || m.uuid || 'message'), text: String(b.text || '') });
-            if (b.type === 'tool_use') {
-              if (!String(b.name).startsWith('mcp__aiplay_daw__')) throw failure('Claude attempted a tool outside this DAW session.');
-              calls.set(b.id, b.name); emit({ type: 'tool', name: b.name, status: 'inProgress' });
+          if (m.type === 'assistant') {
+            const text = [];
+            for (const b of m.message?.content || []) {
+              if (b.type === 'text' && b.text) text.push(String(b.text));
+              if (b.type === 'tool_use') {
+                if (textOnly || !String(b.name).startsWith('mcp__aiplay_daw__')) throw failure('Claude attempted an unavailable tool.');
+                calls.set(b.id, b.name); emit({ type: 'tool', name: b.name, status: 'inProgress' });
+              }
             }
+            if (text.length) emit({ type: 'message', id: String(m.message.id || m.uuid || 'message'), text: text.join('\n\n') });
           }
           if (m.type === 'user') for (const b of m.message?.content || []) if (b.type === 'tool_result' && calls.has(b.tool_use_id))
             emit({ type: 'tool', name: calls.get(b.tool_use_id), status: b.is_error ? 'failed' : 'completed' });

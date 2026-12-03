@@ -67,6 +67,7 @@ import { MODEL_FOLDERS, scanBases, findShelfModel, engineBases } from "./localmo
 import { H3_W6A8_FILES, H3_W6A8_CAVEAT, probeH3W6a8 } from "./h3-w6a8.js";
 import { YUE2_STYLE_ADAPTERS } from "./music/yue2-style-adapters.js";
 import { MOSS_PRESETS, MOSS_KROMOSS_MODEL, MOSS_DMD2_ADAPTER, MOSS_HIRES_ADAPTER, MOSS_UNCENSORED_ADAPTER } from "./moss-presets.js";
+import { MING_IMAGE_ENGINE, MING_IMAGE_FILES, MING_IMAGE_REV } from "./ming-image.js";
 /* H3's card tiers: the requirement numbers on every H3-family row, and the
  * flag that makes fit.js judge them by tier (server/h3tier.js, no second copy). */
 import {
@@ -2106,6 +2107,21 @@ export const CATALOG = [
     ],
   },
   {
+    id: MING_IMAGE_ENGINE, makes: "picture", group: "images",
+    label: "Ming Image 0.2 Design (experimental)",
+    why: "Generate cover artwork, posters and layouts with text and optional transparent backgrounds.",
+    licence: "MIT", home: "https://huggingface.co/inclusionAI/Ming-Image-0.2-Design",
+    outputRights: { class: "unrestricted", sellable: true,
+      url: "https://huggingface.co/inclusionAI/Ming-Image-0.2-Design/blob/main/LICENSE",
+      note: PERMISSIVE_NOTE },
+    required: false,
+    files: Object.values(MING_IMAGE_FILES).map(({ file, bytes, sha256 }) => ({
+      url: `${HF}/Comfy-Org/Ming-Image/resolve/${MING_IMAGE_REV}/${file}`, dest: M(file), bytes, sha256,
+    })),
+    note: "12 steps, Euler/Simple. Use a detailed prompt and put any on-image text in quotation marks.",
+    requires: { experimental: true, note: "Use a recent ComfyUI release with native Ming Image support. Local memory requirements are unmeasured." },
+  },
+  {
     id: "moss-image", makes: "picture", group: "images",
     label: "MOSS-Image SFT (experimental)",
     why: "Text-to-image with the native MOSS-Image SFT preset. Reference editing stays on Qwen Image 2.1.",
@@ -3367,6 +3383,7 @@ export const MODEL_TO_CAPABILITY = {
   "krea2": "imageKrea2",
   "qwen-image-2.1": "qwen-image-2.1",
   "moss-image": "moss-image",
+  "ming-image": "ming-image",
   // The engine name /api/image accepts is "anima"; the two files it needs are
   // the imageAnima entry. Missing here, every Anima render stamped its rights
   // `unknown` while ANIMA_RIGHTS sat in the catalogue two hundred lines up —

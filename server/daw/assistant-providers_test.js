@@ -41,6 +41,14 @@ test('Windows discovery preserves PATH priority over a newer desktop bundle', as
   const found = await discoverProviders({ env: { PATH: bin, LOCALAPPDATA: f.localAppData }, home: f.home, platform: 'win32' });
   assert.deepEqual(found, { codex: { command } });
 });
+test('Windows discovery finds the Claude Desktop CLI under its version and build folders', async t => {
+  const f = await discoveryFixture(t);
+  const bin = path.join(f.root, 'Claude', 'claude-code', '2.1.330', '9424831ad51c');
+  const command = path.join(bin, 'claude.exe');
+  await mkdir(bin, { recursive: true }); await writeFile(command, 'fixture, never executed');
+  const found = await discoverProviders({ env: { PATH: '', APPDATA: f.root }, home: f.home, platform: 'win32' });
+  assert.deepEqual(found, { claude: { command } });
+});
 class Child extends EventEmitter {
   constructor(onInput, onEnd = () => {}) {
     super(); this.stdout = new PassThrough(); this.stderr = new PassThrough(); this.exitCode = null; this.signalCode = null;
@@ -62,7 +70,7 @@ function rig(provider = 'codex', options = {}) {
     r.spawns.push({ args, opts });
     if (args.includes('--help')) {
       const child = new Child(() => {}, c => { queueMicrotask(() => {
-        c.stdout.write(options.oldCli ? '--print' : '--strict-config --listen --output-format --verbose --include-partial-messages --mcp-config --strict-mcp-config --tools --allowedTools --resume --settings'); c.finish();
+        c.stdout.write(options.oldCli ? '--print' : '--strict-config --listen --output-format --verbose --include-partial-messages --mcp-config --strict-mcp-config --tools --allowedTools --resume --settings --safe-mode --disable-slash-commands --system-prompt --disallowedTools'); c.finish();
       }); });
       return child;
     }
@@ -71,12 +79,17 @@ function rig(provider = 'codex', options = {}) {
       let prompt = '';
       const child = new Child(chunk => { prompt += chunk; }, c => queueMicrotask(() => {
         r.prompt = prompt;
-        c.json({ type: 'system', subtype: 'init', session_id: 'session_owned', mcp_servers: [{ name: options.foreignMcp ? 'other' : 'aiplay_daw', status: 'connected' }], tools: ['mcp__aiplay_daw__daw_status'] }, true);
+        c.json({ type: 'system', subtype: 'init', session_id: 'session_owned',
+          mcp_servers: options.textOnly && !options.foreignMcp ? [] : [{ name: options.foreignMcp ? 'other' : 'aiplay_daw', status: 'connected' }],
+          tools: options.textOnly ? [] : ['mcp__aiplay_daw__daw_status'] }, true);
         c.json({ type: 'stream_event', session_id: 'session_owned', event: { type: 'content_block_delta', delta: { type: 'text_delta', text: 'café 🎵' } } }, true);
-        c.json({ type: 'assistant', session_id: 'session_owned', message: { id: 'answer1', content: [{ type: 'tool_use', id: 'tool1', name: options.foreignTool ? 'Bash' : 'mcp__aiplay_daw__daw_status' }] } });
+        if (!options.textOnly || options.foreignTool)
+          c.json({ type: 'assistant', session_id: 'session_owned', message: { id: 'answer1', content: [{ type: 'tool_use', id: 'tool1', name: options.foreignTool ? 'Bash' : 'mcp__aiplay_daw__daw_status' }] } });
         if (options.hang) return;
         c.json({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'tool1', is_error: false }] } });
-        c.json({ type: 'assistant', session_id: 'session_owned', message: { id: 'answer2', content: [{ type: 'text', text: 'Your DAW project is ready.' }] } });
+        c.json({ type: 'assistant', session_id: 'session_owned', message: { id: 'answer2', content: [
+          { type: 'text', text: 'Your DAW project is ready.' }, ...(options.textOnly ? [{ type: 'text', text: 'Second paragraph.' }] : []),
+        ] } });
         if (!options.noResult) c.json({ type: 'result', subtype: options.status === 'failed' ? 'error_during_execution' : 'success', session_id: 'session_owned', is_error: options.status === 'failed' });
         setImmediate(() => c.finish(options.exitCode || 0));
       })); r.runChild = child; return child;
@@ -95,7 +108,9 @@ function rig(provider = 'codex', options = {}) {
           if (msg.method === 'config/read') {
             const config = { features: {}, web_search: 'disabled', sandbox_mode: 'read-only', approval_policy: 'never', mcp_servers: {}, plugins: {} };
             for (let i = 0; i < args.length; i++) if (args[i] === '-c') {
-              const [key, value] = args[i + 1].split('='); if (key.startsWith('features.')) config.features[key.slice(9)] = JSON.parse(value);
+              const [key, value] = args[i + 1].split('=');
+              if (key.startsWith('features.')) config.features[key.slice(9)] = JSON.parse(value);
+              if (key === 'project_doc_max_bytes') config.project_doc_max_bytes = JSON.parse(value);
             }
             if (options.unsafeConfig) config.features.shell_tool = true;
             if (options.foreignMcp || options.inheritedMcp) config.mcp_servers.other = { enabled: options.foreignMcp || !args.includes('mcp_servers.other.enabled=false') };
@@ -107,13 +122,17 @@ function rig(provider = 'codex', options = {}) {
             if (msg.method === 'thread/resume' && options.missingRollout) return c.json({ id: msg.id, error: { code: -32600, message: 'no rollout found for thread id thread_owned' } });
             return reply({ thread: { id: 'thread_owned' }, sandbox: { type: options.unsafeSandbox ? 'dangerFullAccess' : 'readOnly' }, approvalPolicy: 'never' });
           }
-          if (msg.method === 'mcpServerStatus/list') return reply({ data: [{ name: 'aiplay_daw', runtimeStatus: options.guardedStarting ? 'starting' : 'connected', tools: { daw_status: {} }, toolsError: null }, ...(options.inventoryExtra ? [options.inventoryExtra] : [])], nextCursor: null });
+          if (msg.method === 'mcpServerStatus/list') return reply({ data: [
+            ...(options.textOnly ? [] : [{ name: 'aiplay_daw', runtimeStatus: options.guardedStarting ? 'starting' : 'connected', tools: { daw_status: {} }, toolsError: null }]),
+            ...(options.inventoryExtra ? [options.inventoryExtra] : []),
+          ], nextCursor: null });
           if (msg.method === 'turn/interrupt') { reply({}); return finishTurn(c, 'interrupted'); }
           if (msg.method === 'turn/start') {
             r.turns++; reply({ turn: { id: 'turn_owned', status: 'inProgress' } });
             if (options.approval) c.json({ id: 999, method: options.approval, params: { threadId: 'thread_owned', turnId: 'turn_owned' } });
             c.json({ method: 'item/agentMessage/delta', params: { threadId: 'thread_owned', turnId: 'turn_owned', itemId: 'answer', delta: 'café 🎵' } }, true);
-            c.json({ method: 'item/started', params: { threadId: 'thread_owned', item: { id: 'tool1', type: 'mcpToolCall', server: options.foreignTool ? 'other' : 'aiplay_daw', tool: 'daw_status', status: 'inProgress' } } });
+            if (!options.textOnly || options.foreignTool)
+              c.json({ method: 'item/started', params: { threadId: 'thread_owned', item: { id: 'tool1', type: 'mcpToolCall', server: options.foreignTool ? 'other' : 'aiplay_daw', tool: 'daw_status', status: 'inProgress' } } });
             if (!options.hang) {
               c.json({ method: 'item/completed', params: { threadId: 'thread_owned', item: { id: 'answer', type: 'agentMessage', text: 'Done.' } } });
               finishTurn(c);
@@ -124,10 +143,39 @@ function rig(provider = 'codex', options = {}) {
     }, c => queueMicrotask(() => c.finish()));
     r.runChild = child; return child;
   };
-  r.client = createAssistantClient({ provider, executable, cwd, mcp, onEvent: e => r.events.push(e), spawnFn });
+  r.client = createAssistantClient({ provider, executable, cwd, ...(options.textOnly ? { textOnly: true } : { mcp }),
+    onEvent: e => r.events.push(e), spawnFn });
   r.run = extra => r.client.run({ text: 'Read my open project', onSessionId: async id => { r.persisted.push(id); }, ...extra });
   return r;
 }
+
+test('Studio Chat streams from both signed-in providers with an empty tool inventory', async t => {
+  for (const provider of ['codex', 'claude']) {
+    const r = rig(provider, { textOnly: true });
+    t.after(() => r.client.close());
+    await r.run();
+    assert.ok(r.events.some(e => e.type === 'message'));
+    assert.ok(!r.events.some(e => e.type === 'tool'));
+    if (provider === 'codex') assert.deepEqual(r.requests.find(m => m.method === 'thread/start').params.config.mcp_servers, {});
+    else {
+      const { args } = r.spawns.at(-1);
+      assert.deepEqual(JSON.parse(args[args.indexOf('--mcp-config') + 1]), { mcpServers: {} });
+      assert.equal(args[args.indexOf('--tools') + 1], '');
+      assert.ok(args.includes('--safe-mode'));
+      assert.equal(r.spawns.at(-1).opts.env.CLAUDE_CODE_DISABLE_AUTO_MEMORY, '1');
+      assert.equal(r.events.find(e => e.id === 'answer2').text, 'Your DAW project is ready.\n\nSecond paragraph.');
+    }
+  }
+});
+
+test('Studio Chat fails closed when an assistant exposes a tool', async t => {
+  const codex = rig('codex', { textOnly: true, inventoryExtra: { name: 'outside', runtimeStatus: 'connected', tools: { shell: {} } } });
+  const claude = rig('claude', { textOnly: true, foreignTool: true });
+  t.after(() => Promise.all([codex.client.close(), claude.client.close()]));
+  await assert.rejects(codex.run(), /text-only Chat/);
+  assert.equal(codex.turns, 0);
+  await assert.rejects(claude.run(), /unavailable tool/);
+});
 
 test('Codex connects without inference, clears inherited MCP and verifies sign-in/restrictions', async t => {
   const r = rig(); t.after(() => r.client.close());
