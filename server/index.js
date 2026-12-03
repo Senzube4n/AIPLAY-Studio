@@ -39,6 +39,7 @@ import { createVfxRoutes } from "./vfx/routes.js";
 import { createScoreRoutes } from "./score/routes.js";
 import { createCommunityRoutes } from "./music/community-tools.js";
 import { createStemMix } from "./music/stem-mix.js";
+import { openStemAudio } from "./music/stem-source.js";
 import { createAuditions, createAuditionRoutes, createAuditionSourceInspector, audioHash, exactJobReceipt, finishReplacement } from "./music/auditions.js";
 import { createDawPassages, createDawPassageRoutes } from "./music/daw-passages.js";
 import { createTakeComparisonRoutes } from "./music/take-comparison.js";
@@ -13803,11 +13804,12 @@ const server = http.createServer(async (req, res) => {
       }
       const full = path.join(config.outputDir, "stems", name);
       try {
-        const s = await stat(full);
-        res.writeHead(200, { "Content-Type": "audio/flac", "Content-Length": s.size, "Cache-Control": "no-store" });
-        return createReadStream(full).pipe(res);
-      } catch {
-        return json(res, 404, { error: "no stem" });
+        const { stream, size } = await openStemAudio(full, req.headers["if-match"]);
+        res.writeHead(200, { "Content-Type": "audio/flac", "Content-Length": size, "Cache-Control": "no-store" });
+        res.on("close", () => stream.destroy());
+        return stream.on("error", (error) => res.destroy(error)).pipe(res);
+      } catch (error) {
+        return json(res, error.status === 412 ? 412 : 404, { error: error.status === 412 ? error.message : "no stem" });
       }
     }
 

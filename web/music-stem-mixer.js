@@ -281,7 +281,9 @@ export function mountMusicStemMixer({ pauseOthers, onMixEdited, mainAudio, doc =
         decoding = true;
         chip(audioStatus, "Loading stem audio…", "busy");
         paintTransport();
-        const loading = audio.load(s.stems.map(stem => stem.id), { duration: s.duration });
+        const loading = audio.load(s.stems.map(stem => stem.id), {
+          duration: s.duration, etags: Object.fromEntries(s.stems.map(stem => [stem.id, stem.etag])),
+        });
         applyChannels(s);
         const length = await loading;
         if (turn !== transportId || length === null) return;
@@ -297,7 +299,12 @@ export function mountMusicStemMixer({ pauseOthers, onMixEdited, mainAudio, doc =
       if (turn === transportId) { decoding = false; chip(audioStatus); paintTransport(); }
     }
   });
-  seek.addEventListener("input", () => { cursor = Number(seek.value); if (decoded) audio.seek(cursor); paintTransport(); });
+  seek.addEventListener("input", () => {
+    cursor = Number(seek.value);
+    if (decoded) audio.seek(cursor);
+    if (!audio.playing()) clearInterval(clockTimer);
+    paintTransport();
+  });
   mainAudio.addEventListener("volumechange", monitor);
   panel.addEventListener("toggle", () => {
     if (!selected) return;

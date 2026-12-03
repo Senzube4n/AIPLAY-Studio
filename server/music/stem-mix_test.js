@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { createStemMix } from "./stem-mix.js";
+import { openStemAudio } from "./stem-source.js";
 
 test("stem mix revisions validate the exact source and serialize overlapping saves", async (t) => {
   const root = await mkdtemp(path.join(os.tmpdir(), "aiplay-stem-mixer-"));
@@ -41,6 +42,10 @@ test("stem mix revisions validate the exact source and serialize overlapping sav
   assert.deepEqual(initial.stems.map(({ id, name }) => [id, name]), [[stems[0], "Bass"], [stems[1], "Drums"]]);
   assert.equal(initial.stems[0].url, `/api/stem/${encodeURIComponent(stems[0])}`);
   assert.equal(initial.stems[0].bytes, 9);
+  const opened = await openStemAudio(bassPath, initial.stems[0].etag);
+  const chunks = [];
+  for await (const chunk of opened.stream) chunks.push(chunk);
+  assert.equal(Buffer.concat(chunks).toString(), "bass stem");
   assert.equal(initial.settings[stems[0]].eq.b1_hz, 120);
   assert.equal(initial.settings[stems[1]].fader, 0);
 
@@ -72,6 +77,7 @@ test("stem mix revisions validate the exact source and serialize overlapping sav
   assert.equal((await call("GET")).status, 409);
   busy = false;
   await writeFile(bassPath, "the separation has been redone");
+  await assert.rejects(openStemAudio(bassPath, initial.stems[0].etag), { status: 412 });
   assert.equal((await call("POST", { ...request, revision: 1 })).status, 409);
   const replacement = await call("GET");
   assert.notEqual(replacement.sourceRevision, saved.sourceRevision);

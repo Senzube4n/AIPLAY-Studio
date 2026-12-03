@@ -4,7 +4,7 @@ import path from "node:path";
 import { MIXER_LIMITS, normParams } from "../daw/mixer.js";
 import { renameAtomic } from "../fs-atomic.js";
 import { mixEqSettings } from "./mix-eq.js";
-import { resolveMusicStems } from "./stem-source.js";
+import { resolveMusicStems, stemETag } from "./stem-source.js";
 
 const route = "/api/music/stem-mix";
 const isObject = (value) => !!value && typeof value === "object" && !Array.isArray(value);
@@ -83,7 +83,7 @@ export function createStemMix({ config, takes, stemsBusy, json, readBody, sameOr
     json(res, 200, {
       ok: true, ...mix, durationSeconds: Number.isFinite(duration) && duration > 0 ? duration : null,
       stems: source.stems.map(({ relative, name, version }) => ({
-        id: relative, name, url: `/api/stem/${encodeURIComponent(relative)}`, bytes: version[0],
+        id: relative, name, url: `/api/stem/${encodeURIComponent(relative)}`, bytes: version[0], etag: stemETag(version),
       })),
     });
   }

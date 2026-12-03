@@ -45,7 +45,8 @@ function fixture(answer, decode = async () => 30) {
   let running = false, position = 0, length = 0, pauseCount = 0;
   const audio = { setVolume() {}, peak: () => 1.1, duration: () => length, position: () => position, playing: () => running,
     load: async paths => { loads.push(paths); return length = await decode(); },
-    play: async () => (running = true), pause() { running = false; }, seek(seconds) { position = seconds; },
+    play: async () => (running = true), pause() { running = false; },
+    seek(seconds) { position = seconds; if (seconds >= length) running = false; },
     clear() { running = false; length = position = 0; }, update(settings) { updates.push(structuredClone(settings)); } };
   const ui = mountMusicStemMixer({ doc: { getElementById: el, createElement: () => new Element(), createTextNode: String },
     mainAudio: new Element(), pauseOthers() { pauseCount++; }, onMixEdited: file => edits.push(file), audioFactory: () => audio,
@@ -129,6 +130,29 @@ test("changes made during a save are serialized against the returned revision ev
   second.resolve(reply({ revision: 2 }));
   assert.deepEqual(await handoff, { sourceRevision: "source-one", revision: 2 });
   assert.equal(ui.el("stemMixRows").children.length, 0);
+});
+
+test("seeking to the end stops refreshing the transport and replay starts one clock", async (t) => {
+  const timers = new Set();
+  t.mock.method(globalThis, "setInterval", () => {
+    const timer = Symbol();
+    timers.add(timer);
+    return timer;
+  });
+  t.mock.method(globalThis, "clearInterval", (timer) => timers.delete(timer));
+  const ui = fixture(() => reply(record()));
+  await ui.open();
+  const play = ui.el("stemMixPlay"), seek = ui.el("stemMixSeek");
+  await play.fire("click");
+  assert.equal(timers.size, 1);
+  seek.value = "30";
+  seek.fire("input");
+  assert.equal(ui.audio.playing(), false);
+  assert.equal(timers.size, 0);
+  await play.fire("click");
+  assert.equal(timers.size, 1);
+  ui.stop();
+  assert.equal(timers.size, 0);
 });
 
 test("a conflicting save requires reloading the saved mix explicitly", async () => {

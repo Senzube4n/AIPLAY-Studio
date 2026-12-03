@@ -46,6 +46,7 @@ function checkFlacSize(bytes, sampleRate, remaining) {
 }
 
 async function receiveStem(response, signal, sampleRate, remaining) {
+  if (response.status === 412) throw new Error("The saved stems changed. Reopen the mixer.");
   if (!response.ok) throw new Error("Could not load a saved stem.");
   const size = Number(response.headers.get("content-length"));
   if (size > MAX_ENCODED) throw new Error(SIZE_MESSAGE);
@@ -234,7 +235,7 @@ export function createStemAudio({ request = globalThis.fetch, onEnded = () => {}
   }
 
   return {
-    async load(paths, { duration } = {}) {
+    async load(paths, { duration, etags = {} } = {}) {
       clearSelection();
       if (disposed) return null;
       if (!Array.isArray(paths) || !paths.length || paths.length > MAX_STEMS) throw new Error(SIZE_MESSAGE);
@@ -254,7 +255,8 @@ export function createStemAudio({ request = globalThis.fetch, onEnded = () => {}
           // replacement can't accumulate compressed files behind stale work.
           const pending = decodeTail.then(async () => {
             signal.throwIfAborted();
-            const response = await request(url, { signal, redirect: "error" });
+            const etag = etags[paths[index]];
+            const response = await request(url, { signal, redirect: "error", ...(etag && { headers: { "If-Match": etag } }) });
             const bytes = await receiveStem(response, signal, ctx.sampleRate, remaining);
             signal.throwIfAborted();
             return ctx.decodeAudioData(bytes);

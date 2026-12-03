@@ -92,6 +92,7 @@ test("the mixer uses a shared clock, EQ and faders, with an independent stereo m
   const audio = createStemAudio({ makeContext: () => context, onEnded: () => ended++, request: async (target, options) => {
     requests.push(target);
     assert.equal(options.redirect, "error");
+    assert.equal(options.headers["If-Match"], target === url(vocal) ? '"vocal-revision"' : '"drums-revision"');
     return response(target === url(vocal) ? 5 : 6);
   } });
   assert.equal(await audio.play(), false);
@@ -99,7 +100,7 @@ test("the mixer uses a shared clock, EQ and faders, with an independent stereo m
   audio.update({ stems: { [vocal]: {
     gainDb: 6, eq: { hp_on: true, hp_hz: 90, lp_on: true, lp_hz: 9000, b3_hz: 2300, b3_gain_db: -3, b3_q: 2 },
   } }, masterGainDb: -6 });
-  const ready = audio.load([vocal, drums]);
+  const ready = audio.load([vocal, drums], { etags: { [vocal]: '"vocal-revision"', [drums]: '"drums-revision"' } });
   assert.equal(context.resumed, 1, "resume is called during the initiating gesture");
   assert.equal(await ready, 6);
   assert.deepEqual(requests, [url(vocal), url(drums)]);
@@ -166,6 +167,15 @@ test("the mixer uses a shared clock, EQ and faders, with an independent stereo m
   assert.ok(context.sources.every(node => node.stopped && node.connections.length === 0));
   await audio.dispose();
   assert.equal(context.state, "closed");
+});
+
+test("a stale source response cannot start a mix assembled from different stem versions", async () => {
+  const context = new AudioContext();
+  const audio = createStemAudio({ makeContext: () => context,
+    request: async (target) => target === url(vocal) ? response(5) : new Response(null, { status: 412 }) });
+  await assert.rejects(audio.load([vocal, drums]), /saved stems changed/i);
+  assert.equal(await audio.play(), false);
+  assert.equal(context.sources.length, 0);
 });
 
 test("undersized headers, non-stem URLs and oversized decoded/encoded assets fail safely", async () => {

@@ -1,6 +1,6 @@
 import path from "node:path";
 import { createHash } from "node:crypto";
-import { realpath, stat } from "node:fs/promises";
+import { open, realpath, stat } from "node:fs/promises";
 import { LIMITS } from "../daw/store.js";
 
 const songFile = /^[^<>:"/\\|?*\x00-\x1f]+\.(?:flac|mp3|opus|wav)$/i;
@@ -22,10 +22,29 @@ function assertUnsharedStems(takes, file, paths) {
   }
 }
 
-async function fileVersion(filename) {
-  const info = await stat(filename);
+function versionOf(info) {
   if (!info.isFile() || !info.size) throw new Error("This file is unavailable.");
   return [info.size, info.mtimeMs, info.ctimeMs];
+}
+
+async function fileVersion(filename) {
+  return versionOf(await stat(filename));
+}
+
+export const stemETag = (version) => '"' + version.join(":") + '"';
+
+export async function openStemAudio(filename, expected) {
+  const file = await open(filename, "r");
+  try {
+    const version = versionOf(await file.stat());
+    if (expected !== undefined && expected !== stemETag(version)) {
+      throw refusal("The saved stems changed. Reopen the mixer.", 412);
+    }
+    return { stream: file.createReadStream(), size: version[0] };
+  } catch (error) {
+    await file.close();
+    throw error;
+  }
 }
 
 async function resolveStem(root, name, basename) {
