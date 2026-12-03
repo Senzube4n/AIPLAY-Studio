@@ -13,7 +13,7 @@ export function requestStemSeparation(file, request = globalThis.fetch) {
   return postJson("/api/stems", { action: "run", file }, request);
 }
 
-export function mountMusicProduction({ offerSetup, refresh, request = globalThis.fetch, doc = document }) {
+export function mountMusicProduction({ offerSetup, refresh, beforeStemOpen, request = globalThis.fetch, doc = document }) {
   const el = (id) => doc.getElementById(id);
   const panel = el("spProduction");
   const separate = el("spSeparate");
@@ -86,6 +86,7 @@ export function mountMusicProduction({ offerSetup, refresh, request = globalThis
     if (stemProject?.slug) stemProjectLink.href = `/daw.html?project=${encodeURIComponent(stemProject.slug)}`;
     if (stemProject?.pending) chip(stemProjectStatus, "Preparing DAW project…", "busy");
     else if (stemProject?.error) chip(stemProjectStatus, "DAW import failed", "err", stemProject.error);
+    else if (stemProject?.conflicts?.length) chip(stemProjectStatus, "Some DAW edits kept", "warn", stemProject.conflicts.join("\n"));
     else chip(stemProjectStatus);
 
     scoreKey = track.scoreSlug && track.scoreVersion ? JSON.stringify([track.scoreSlug, track.scoreVersion]) : null;
@@ -139,16 +140,23 @@ export function mountMusicProduction({ offerSetup, refresh, request = globalThis
       tab?.close();
       tab = null;
     }
-    stemProjects.set(file, { pending: true });
+    const opening = { pending: true, edited: false };
+    stemProjects.set(file, opening);
     paint();
     try {
-      const result = await postJson("/api/daw/from-stems", { file }, request);
+      const mix = beforeStemOpen ? await beforeStemOpen(file) : null;
+      opening.edited = false;
+      const result = await postJson("/api/daw/from-stems", {
+        file, ...(mix && { sourceRevision: mix.sourceRevision, mixRevision: mix.revision }),
+      }, request);
       if (result.error || !result.daw) throw new Error(result.error || "Studio could not open the project.");
-      stemProjects.set(file, { slug: result.daw });
+      const conflicts = result.mixConflicts;
+      stemProjects.set(file, { slug: opening.edited ? null : result.daw, conflicts });
       if (tab && !tab.closed) {
         try {
           tab.location.href = new URL(`/daw.html?project=${encodeURIComponent(result.daw)}`, doc.baseURI).href;
-          stemProjects.delete(file);
+          if (conflicts?.length) stemProjects.set(file, { conflicts });
+          else stemProjects.delete(file);
         } catch { tab.close(); }
       }
     } catch (error) {
@@ -181,6 +189,15 @@ export function mountMusicProduction({ offerSetup, refresh, request = globalThis
   });
 
   return {
+    invalidateStemOpen(file) {
+      const current = stemProjects.get(file);
+      if (!current) return;
+      if (current.pending) current.edited = true;
+      else {
+        stemProjects.delete(file);
+        if (track?.file === file) paint();
+      }
+    },
     update(nextTrack, nextArt) {
       track = nextTrack;
       art = nextArt;

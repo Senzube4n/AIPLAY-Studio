@@ -408,11 +408,13 @@ function enqueue(slug, fn) {
   return next;
 }
 
-async function writeDoc(slug, doc) {
-  await mkdir(projectDir(slug), { recursive: true });
-  const tmp = docPath(slug) + `.tmp-${process.pid}`;
+async function writeDoc(slug, doc, outputDir) {
+  const project = path.join(DAW_DIR(outputDir), slug);
+  const destination = path.join(project, "project.json");
+  await mkdir(project, { recursive: true });
+  const tmp = destination + `.tmp-${process.pid}`;
   await writeFile(tmp, JSON.stringify(doc, null, 2), "utf8");
-  await renameAtomic(tmp, docPath(slug));
+  await renameAtomic(tmp, destination);
   return doc;
 }
 
@@ -719,16 +721,32 @@ export async function createProject(name, opts = {}) {
 
 /** Prepare assets within the project volume. The directory rename is the only
  * moment the completed import becomes visible to the DAW. */
-export async function publishStemProject(outputDir, doc, prepare) {
+export async function publishStemProject(outputDir, doc, prepare, reuse) {
   const root = DAW_DIR(outputDir);
   const target = path.join(root, doc.slug);
   const existing = async () => {
+    const directory = await lstat(target).catch((error) => {
+      if (error.code === "ENOENT") return null;
+      throw error;
+    });
+    if (!directory) return null;
+    if (!directory.isDirectory()) throw new Error("This stem project folder is already in use.");
     const saved = await readFile(path.join(target, "project.json"), "utf8")
       .then(JSON.parse, (error) => { if (error.code === "ENOENT") return null; throw error; });
-    return saved?.stemImport === doc.stemImport;
+    return saved?.stemImport === doc.stemImport ? saved : null;
+  };
+  const reopen = async (saved) => {
+    const project = migrate(saved);
+    const { write, ...response } = await reuse?.(project) || {};
+    if (write) {
+      project.updatedAt = Math.max(Date.now(), (project.updatedAt || 0) + 1);
+      await writeDoc(doc.slug, project, outputDir);
+    }
+    return { slug: doc.slug, reused: true, ...response };
   };
   return enqueue(doc.slug, async () => {
-    if (await existing()) return { slug: doc.slug, reused: true };
+    const saved = await existing();
+    if (saved) return reopen(saved);
     const occupied = await lstat(target).then(() => true, (error) => {
       if (error.code === "ENOENT") return false;
       throw error;
@@ -743,7 +761,8 @@ export async function publishStemProject(outputDir, doc, prepare) {
       try {
         await renameAtomic(stage, target);
       } catch (error) {
-        if (await existing()) return { slug: doc.slug, reused: true };
+        const saved = await existing();
+        if (saved) return reopen(saved);
         throw error;
       }
       return { slug: doc.slug, reused: false };

@@ -6,7 +6,7 @@ import { mountMusicProduction } from "../web/music-production.js";
 const html = await readFile(new URL("../web/index.html", import.meta.url), "utf8");
 const reply = (data, status = 200) => ({ status, ok: status < 400, json: async () => data });
 
-function fixture(request, defaultView) {
+function fixture(request, defaultView, beforeStemOpen) {
   const nodes = new Map();
   const node = () => ({
     addEventListener(event, callback) { this[event] = callback; },
@@ -25,7 +25,7 @@ function fixture(request, defaultView) {
     createElement: node,
   };
   const setups = [];
-  const ui = mountMusicProduction({ doc, request, refresh() {}, offerSetup: (...args) => setups.push(args) });
+  const ui = mountMusicProduction({ doc, request, beforeStemOpen, refresh() {}, offerSetup: (...args) => setups.push(args) });
   return { ...ui, setups, get: doc.getElementById };
 }
 
@@ -116,6 +116,30 @@ test("a stem import can retry after a DAW error and still offers a link with no 
   assert.equal(ui.get("spStemProjectLink").href, "/daw.html?project=stems-demo");
   assert.equal(ui.get("spStemProjectLink").hidden, false);
   assert.equal(ui.get("spStemProjectBtn").disabled, false, "repeat opens always revalidate the saved stems");
+});
+
+test("the stem handoff waits for the selected mix revision and reports preserved DAW edits", async () => {
+  const file = "demo.flac";
+  const payloads = [];
+  let save;
+  const ui = fixture(async (url, options) => {
+    assert.equal(url, "/api/daw/from-stems");
+    payloads.push(JSON.parse(options.body));
+    return reply({ daw: "stems-demo", mixConflicts: ["Drums fader"] });
+  }, undefined, (selected) => {
+    assert.equal(selected, file);
+    return new Promise((resolve) => { save = resolve; });
+  });
+  ui.update({ file, stems: ["htdemucs_ft/demo/drums.flac"] });
+  const opening = ui.get("spStemProjectBtn").click();
+  assert.deepEqual(payloads, []);
+  save({ sourceRevision: "a".repeat(64), revision: 3 });
+  await opening;
+  assert.deepEqual(payloads, [{ file, sourceRevision: "a".repeat(64), mixRevision: 3 }]);
+  assert.equal(ui.get("spStemProjectStatus").textContent, "Some DAW edits kept");
+  assert.equal(ui.get("spStemProjectStatus").title, "Drums fader");
+  ui.invalidateStemOpen(file);
+  assert.equal(ui.get("spStemProjectLink").hidden, true, "a changed mix clears the fallback prepared-project link");
 });
 
 test("MIDI and a completed DAW import are tied to the exact score version", async () => {

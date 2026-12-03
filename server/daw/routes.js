@@ -1303,9 +1303,15 @@ export function createDawRoutes(deps) {
         return json(res, 403, { error: "Open the stems from Studio on this computer." }), true;
       }
       try {
-        const { file } = await readBody(req, 4096);
+        const { file, sourceRevision, mixRevision } = await readBody(req, 4096);
+        if ((sourceRevision !== undefined && (typeof sourceRevision !== "string" || !/^[a-f0-9]{64}$/.test(sourceRevision)))
+          || (mixRevision !== undefined && (!Number.isSafeInteger(mixRevision) || mixRevision < 0))) {
+          return json(res, 400, { error: "The stem mix version is invalid." }), true;
+        }
         const outputDir = config.outputDir;
         const result = await openStemProject({ file, takes: deps.takes, stemsBusy: deps.stemsBusy, outputDir,
+          sourceRevision, mixRevision, readStemMix: deps.readStemMix,
+          readImports: async (slug) => (await prov?.read?.({ dir: path.join(DAW_DIR(outputDir), slug) }, { type: "import" }))?.events,
           importClip: async (folder, sr, source, name) => (await encodeImportedClip(folder, sr, source, { name })).clip });
         for (const track of result.imported) {
           const clip = track.clip;
@@ -1315,7 +1321,8 @@ export function createDawRoutes(deps) {
               seconds: clip.durSamples / clip.sr, sr: clip.sr, clip: clip.id, track: track.id },
           });
         }
-        return json(res, 200, { ok: true, daw: result.slug, reused: result.reused }), true;
+        return json(res, 200, { ok: true, daw: result.slug, reused: result.reused,
+          mixUpdated: result.mixUpdated, mixConflicts: result.mixConflicts }), true;
       } catch (error) {
         return failWith(res, error, error.tooBig ? 413 : error.status || 400), true;
       }

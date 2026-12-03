@@ -229,5 +229,5 @@ export function mountMusicMix({ mainAudio, pauseMain, refreshLibrary, openSaved,
   mainAudio.addEventListener("play", () => { if (!mainAudio.paused) stop(); });
   mainAudio.addEventListener("volumechange", volume);
   panel.addEventListener("toggle", () => { if (panel.open) select(side); else stop(); });
-  return { update, open() { panel.open = true; panel.querySelector("summary").focus(); } };
+  return { update, stop, open() { panel.open = true; panel.querySelector("summary").focus(); } };
 }
