@@ -6,6 +6,7 @@ import { MODEL_BUNDLES } from '../shared/model-bundles.js';
 import { setupPlan, profileGraph } from './setup-plan.js';
 import { workflowEvidenceKey, hardwareWorkflowMatches } from './engine/workflow-evidence.js';
 import { jsonStore, readJSON, relativeFile } from './engine/remote-common.js';
+import { FIT_STATES } from './fit.js';
 
 const FORMAT = 'aiplay-template', VERSION = 1;
 const keys = (v, allowed) => {
@@ -84,7 +85,10 @@ export function makeCreativeTemplate({ name, description = '', creator = '', pre
 }
 export function previewCreativeTemplate(raw, { target, localFiles = [], machine } = {}) {
   const template = validateCreativeTemplate(raw), location = target || template.preferredLocation;
-  const plan = setupPlan({ selection: template.selection, target: location, localFiles, machine });
+  // Only the local computer has been probed. A shared file or previous cloud
+  // render cannot tell us what is installed on the recipient's current Pod.
+  const plan = setupPlan({ selection: template.selection, target: location,
+    ...(location === 'local' ? { localFiles, machine } : {}) });
   template.settings = effectiveSettings(plan,template.settings);
   const issues = [], identities = [];
   for (const f of plan.files) if (!template.artifacts.some(a => a.relative === f.relative && a.sha256 === f.sha256 && a.bytes === f.bytes)) issues.push(`Missing or changed companion: ${f.relative}`);
@@ -98,7 +102,14 @@ export function previewCreativeTemplate(raw, { target, localFiles = [], machine 
     identities.push({ category:p.category, workflowKey, matches, historicalHardwareValidated: matches && template.settings[p.category]?.instrumental !== false && hardwareWorkflowMatches(p.hardwareAcceptance, graph),
       currentWorkerReady:false, minimumRequirementsEstablished:false });
   }
-  return { template, plan, issues, workflows:identities, missingModels:plan.profiles.filter(p => !p.localFilesPresent || location === 'runpod').map(p=>p.id),
+  const compatibility = plan.profiles.map(({ id, fit }) => {
+    const state = fit?.state || 'unknown';
+    const { chip, tone } = FIT_STATES[state];
+    return { id, state, label: chip, tone, location: location === 'local' ? 'My Computer' : 'RunPod',
+      why: fit?.why || (location === 'local' ? 'Check this computer in Models.' : 'Check the selected Pod and its runtime.') };
+  });
+  return { template, plan, issues, workflows:identities, compatibility,
+    missingModels:plan.profiles.filter(p => !p.localFilesPresent || location === 'runpod').map(p=>p.id),
     licenses:plan.profiles.map(p=>({id:p.id,url:MODEL_BUNDLES[p.bundle].licenseUrl})),
     references:template.references.map(r=>({...r,compatibility:'unknown',note:'Reference only; verify its adapter, model terms and companions before installing.'})),
     canApply:issues.length === 0, requiresInstallApproval:true, currentReadinessVerified:false };
