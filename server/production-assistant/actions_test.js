@@ -164,13 +164,13 @@ test("native generator acknowledges a real queue receipt and files the trial wit
   assert.equal(requests.length, 0);
   let result;
   try {
-    result = await actions.apply(proposal);
+    result = await actions.apply(proposal, "script:review");
     assert.deepEqual(result, { kind: "render", ...target, state: "queued", jobId: "local-clip-job" });
     assert.equal(requests.length, 1);
     assert.equal(requests[0].seed, proposal.after.seed);
     assert.equal(requests[0].video.prompt, proposal.after.prompt);
     assert.equal(requests[0].video.engine, proposal.after.engine);
-    assert.equal(requests[0].actor, "user");
+    assert.equal(requests[0].actor, "script:review");
     assert.equal(requests[0].builtInVideo, true);
     assert.deepEqual((await readProject(target.slug)).clips, []);
   } finally {

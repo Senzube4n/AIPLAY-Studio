@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { actorFrom } from "../provenance.js";
 import { mkdir } from "node:fs/promises";
 import path from "node:path";
 import { createAssistantClient, discoverProviders } from "../daw/assistant-providers.js";
@@ -239,7 +240,7 @@ export function createProductionAssistantRoutes({ config, json, readBody, sameOr
     }
   }
 
-  async function decision(res, body) {
+  async function decision(req, res, body) {
     const { slug, segment } = selection(body);
     const { id, decision: choice } = body;
     if (typeof id !== "string" || !["approve", "discard"].includes(choice)) throw failure(400, "Choose Approve or Discard.");
@@ -252,7 +253,7 @@ export function createProductionAssistantRoutes({ config, json, readBody, sameOr
     // including when the client loses the response after the action starts.
     proposals.delete(id);
     if (choice === "discard") return json(res, 200, { ok: true, status: "discarded" });
-    const result = await actions.apply(entry.plan);
+    const result = await actions.apply(entry.plan, actorFrom(req));
     return json(res, 200, { ok: true, status: result.state === "queued" ? "queued" : "applied",
       ...(result.jobId && { renderId: result.jobId }) });
   }
@@ -271,7 +272,7 @@ export function createProductionAssistantRoutes({ config, json, readBody, sameOr
       } else if (req.method === "POST" && ["ask", "check-sources", "decision"].includes(endpoint)) {
         const body = await readBody(req, 24 * 1024);
         if (!plainObject(body)) throw failure(400, "Send a JSON object.");
-        if (endpoint === "decision") await decision(res, body);
+        if (endpoint === "decision") await decision(req, res, body);
         else await ask(req, res, body, endpoint === "check-sources");
       } else {
         throw failure(404, "Production assistant action not found.");

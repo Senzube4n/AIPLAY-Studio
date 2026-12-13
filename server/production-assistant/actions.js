@@ -275,7 +275,7 @@ export function createProductionShotActions({
     return describe(await readProject(slug), { slug, segmentId, revision: snapshot.revision }, input);
   }
 
-  async function apply(proposal) {
+  async function apply(proposal, actor = "system") {
     const { slug, segmentId } = targetOf(proposal);
     if (proposal.kind !== proposal.action?.kind) throw refusal("The approved action is invalid.");
     const target = { slug, segmentId, revision: proposal.revision };
@@ -299,7 +299,7 @@ export function createProductionShotActions({
     }
 
     const { prompt, seed, loop } = verify(await readProject(slug));
-    const result = await submitRender({ slug, segmentId, prompt, seed, loop, assertApproved(doc, plan) {
+    const result = await submitRender({ slug, segmentId, prompt, seed, loop, actor, assertApproved(doc, plan) {
       if (!doc || !plan || revisionOf(doc) !== proposal.revision) throw stale();
       if (!isDeepStrictEqual(renderValues(doc, plan, { seed, loop }), proposal.after)) throw stale();
       requireReady(doc, plan);

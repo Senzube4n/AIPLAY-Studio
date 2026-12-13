@@ -2472,10 +2472,10 @@ export function createMvRoutes(deps) {
 
   // The selected-shot assistant acknowledges queue acceptance and lets the
   // existing generator finish and file the take through its normal path.
-  function assistantRender({ slug, segmentId, prompt, seed, loop, assertApproved }) {
+  function assistantRender({ slug, segmentId, prompt, seed, loop, actor = "system", assertApproved }) {
     return new Promise((resolve, reject) => {
       let accepted = false;
-      generateClip(deps, slug, { segmentId, prompt, seed, loop, actor: "user", assertApproved,
+      generateClip(deps, slug, { segmentId, prompt, seed, loop, actor, assertApproved,
         onQueued(info) {
           accepted = true;
           resolve(info);

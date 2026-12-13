@@ -66,7 +66,8 @@ async function fixture(t) {
         return { kind: action.kind, revision: snapshot.revision, before: { prompt: "Old" }, after: { prompt: action.prompt },
           summary: action.kind === "edit" ? "Edit the shot" : "Render the shot" };
       },
-      async apply(plan) {
+      async apply(plan, actor) {
+        assert.equal(actor, "user");
         calls.approvals.push(plan);
         if (failApply) throw Object.assign(Error("The shot changed."), { status: 409 });
         return plan.kind === "render" ? { state: "queued", jobId: "job-1" } : { state: "saved" };
