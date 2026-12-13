@@ -887,6 +887,18 @@ dialog::backdrop { background: hsla(0,0%,0%,.6); }
 dialog h3 { margin: 0 0 8px; font-family: var(--disp); font-size: 15px; letter-spacing: .04em; color: var(--primary); }
 dialog p { margin: 6px 0; font-size: 12px; color: var(--faint); line-height: 1.5; }
 dialog .d-actions { display: flex; gap: 6px; margin-top: 12px; flex-wrap: wrap; }
+#backingDlg { background: var(--bg); width: min(440px, calc(100vw - 36px)); max-height: calc(100dvh - 36px); overflow: auto; }
+.d-backing-grid {
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 12px;
+  min-width: 0; border: 0; padding: 0; margin: 14px 0 8px;
+}
+.d-backing-grid label { display: grid; gap: 5px; font-size: 12px; min-width: 0; }
+.d-backing-grid :is(input, select) { min-width: 0; width: 100%; height: 30px; }
+.d-backing-style { grid-column: 1 / -1; }
+#backingDlg audio { display: block; width: 100%; height: 38px; margin: 12px 0 8px; }
+#backingDlg [role=status] { color: var(--ink); }
+#backingDlg .d-backing-info { margin: 16px 0 0; padding-top: 10px; border-top: 1px solid var(--hair); font-size: 11px; }
+.d-backing-info a { color: var(--primary); }
 .d-licbox {
   max-height: 220px; overflow-y: auto; border: 1px solid var(--hair);
   border-radius: 7px; padding: 8px 10px; font-size: 11px; color: var(--faint);

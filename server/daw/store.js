@@ -702,13 +702,15 @@ export async function readProject(slug) {
  */
 export async function updateProject(slug, fn) {
   return enqueue(slug, async () => {
+    // A settings change during an async edit must never redirect its save.
+    const outputDir = config.outputDir;
     const doc = await readProject(slug);
     if (!doc) throw new Error(`No such project: ${slug}`);
     const out = await fn(doc);
     if (out === false) return doc;
     const next = out && typeof out === "object" ? out : doc;
     next.updatedAt = Math.max(Date.now(), (doc.updatedAt || 0) + 1);
-    return writeDoc(slug, next);
+    return writeDoc(slug, next, outputDir);
   });
 }
 

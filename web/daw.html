@@ -194,6 +194,7 @@
       <details class="d-more d-tools-menu">
         <summary>Tools</summary>
         <div class="d-morebody">
+          <button id="backingBtn" class="d-btn d-sm" aria-haspopup="dialog" aria-controls="backingDlg">Accompaniment…</button>
           <button id="musicInputBtn" class="d-btn d-sm" title="Prepare audio for Music3 continuation.">Music3 input…</button>
           <button id="arrBtn" class="d-btn d-sm" title="Arrange a new big-room project.">arrange…</button>
         </div>
@@ -567,6 +568,38 @@
     <button id="licAccept" class="d-btn d-on">Accept and download</button>
     <button id="licCancel" class="d-btn">Cancel</button>
   </div>
+</dialog>
+
+<dialog id="backingDlg" aria-labelledby="backingTitle">
+  <h3 id="backingTitle">Accompaniment · experimental</h3>
+  <p>Generate a backing part from one track before mixer effects.</p>
+  <form>
+    <fieldset class="d-backing-grid">
+      <label>Source track<select name="track" class="d-sel" required></select></label>
+      <label>Part<select name="role" class="d-sel">
+        <option value="drums">Drums</option><option value="bass">Bass</option>
+        <option value="bass+drums">Bass + drums</option><option value="other">Other instruments</option>
+        <option value="bass+other">Bass + other</option><option value="drums+other">Drums + other</option>
+        <option value="bass+drums+other">Full backing</option>
+      </select></label>
+      <label>First bar<input class="d-num" name="fromBar" type="number" min="1" required></label>
+      <label>Last bar<input class="d-num" name="toBar" type="number" min="1" required></label>
+      <label class="d-backing-style">Style (optional)<input class="d-txt" name="style" maxlength="240" placeholder="Soft funk, brushed drums"></label>
+    </fieldset>
+    <p class="d-mono" data-range></p>
+    <div data-preview hidden>
+      <audio controls preload="auto" aria-label="Accompaniment preview"></audio>
+      <label><input type="checkbox" name="solo"> Solo backing</label>
+    </div>
+    <p role="status" aria-live="polite"></p>
+    <div class="d-actions">
+      <button class="d-btn d-on" type="submit" disabled>Generate preview</button>
+      <button class="d-btn d-on" type="button" data-keep hidden>Add muted track</button>
+      <button class="d-btn" type="button" data-reset hidden>Discard preview</button>
+      <button class="d-btn" type="button" data-close>Close</button>
+    </div>
+  </form>
+  <p class="d-backing-info">Google Magenta RealTime 3 · <a href="https://huggingface.co/google/magenta-realtime-3#terms-of-use" target="_blank" rel="noreferrer">Model terms</a> · <a href="https://github.com/Senzube4n/AIPLAY-Studio/blob/main/docs/MAGENTA.md" target="_blank" rel="noreferrer">Local setup</a></p>
 </dialog>
 
 <!-- bounce + the human-readable attribution the CC-BY packs require -->

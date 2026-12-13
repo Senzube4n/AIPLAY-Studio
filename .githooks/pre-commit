@@ -45,6 +45,10 @@ node --test server/daw/assistant_test.js server/daw/assistant-providers_test.js 
 node --check web/daw.js || exit 1
 node --check web/app.js || exit 1
 node --test server/daw/recording-session_test.js server/music-submission-ui_test.js || exit 1
+node --check scripts/setup-magenta.mjs || exit 1
+node --test server/setup-magenta_test.js || exit 1
+node --check web/daw-accompaniment.js || exit 1
+node --test server/daw/accompaniment_test.js || exit 1
 node --test server/daw/audition-ui_test.js || exit 1
 # Native toolbar popups: dismissal, focus, viewport bounds and cleanup.
 node --test server/daw/toolbar_test.js || exit 1

@@ -6933,6 +6933,8 @@ $("kmHelp").addEventListener("click", () => { drawKeymapTable(); $("kmDlg").show
 $("kmClose").addEventListener("click", () => $("kmDlg").close());
 
 let bounceSession = null, bounceBusy = false;
+import { mountAccompaniment } from "./daw-accompaniment.js";
+mountAccompaniment({ S, captureSession, sessionCurrent, noteEditBusy, beginEdit, finishEdit, refreshDoc, selectTrack, status });
 $("musicInputBtn").addEventListener("click", () => $("musicInputDlg").showModal());
 $("musicInputClose").addEventListener("click", () => $("musicInputDlg").close());
 function paintBounceControls() {

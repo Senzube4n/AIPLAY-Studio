@@ -642,6 +642,13 @@ RUNTIME DEPENDENCIES (separate installations)
                            https://huggingface.co/audio-cpp/Yue2-3B-GGUF
                            Preserve the original model/source attribution;
                            the weights and native code have separate terms.
+    Magenta RealTime 3     Optional local DAW accompaniment. Google DeepMind,
+                           copyright 2026 Google LLC. Weights under CC BY 4.0.
+                           https://creativecommons.org/licenses/by/4.0/
+                           https://huggingface.co/google/magenta-realtime-3#terms-of-use
+                           Q8_0 conversion by audio.cpp, fetched on request.
+                           https://huggingface.co/audio-cpp/Magenta-RealTime-3-GGUF
+                           Separate audio.cpp runtime supplied by the user.
     ComfyUI                GPL-3.0 — a separate program that Studio drives over
                            its HTTP API. Not linked, not bundled, and its own
                            code is not modified. Studio does copy custom nodes

@@ -82,9 +82,10 @@ import {
  * switch one at a time, so the document it leaves is one a person could
  * have made by hand. */
 import { bigroomPlan, resolveRefs } from "./arrange.js";
-import { bounceOrigin } from "./bounce-origin.js";
+import { bounceOrigin, hasMagentaAudio } from "./bounce-origin.js";
 import { bounceOptions } from "./bounce-options.js";
 import { openStemProject } from "./stem-project.js";
+import { createAccompaniment } from "./accompaniment.js";
 import * as prov from "../provenance.js";
 /* engine.py imports scipy.signal at the top: a python without SciPy (or any
  * module) answers a sentence naming the module, the python and the pip line —
@@ -502,7 +503,7 @@ export function createDawRoutes(deps) {
   }
 
   /** The project's accumulated attributions, newest last. */
-  async function creditsOf(slug) {
+  async function creditsOf(slug, doc) {
     let events = [];
     try {
       ({ events } = await prov.read(provScope(slug), { type: "licence_attach" }));
@@ -523,6 +524,11 @@ export function createDawRoutes(deps) {
         at: e.t,
       });
     }
+    if (hasMagentaAudio(doc)) credits.push({
+      pack: "magenta-realtime-3", spdx: "CC-BY-4.0", licence: "Model weights · CC BY 4.0",
+      attribution: "Accompaniment generated with Magenta RealTime 3 by Google DeepMind (audio.cpp GGUF conversion). https://huggingface.co/google/magenta-realtime-3",
+      source: "https://huggingface.co/google/magenta-realtime-3", required: false,
+    });
     return credits;
   }
 
@@ -889,9 +895,9 @@ export function createDawRoutes(deps) {
    */
   async function mutate(slug, b, action, fn) {
     let dirty = [], extra = {};
-    const doc = await updateProject(slug, (d) => {
+    const doc = await updateProject(slug, async (d) => {
       const before = regionHashes(d);
-      extra = fn(d) || {};
+      extra = await fn(d) || {};
       const after = regionHashes(d);
       dirty = dirtyBetween(before, after, regionsOf(d));
       noteLedger(d, { by: byOf(b), action, ...(extra.ledger || {}) });
@@ -1295,8 +1301,38 @@ export function createDawRoutes(deps) {
 
   /* ──────────────────────────────────────────────────────────── routes */
 
+  const accompaniment = createAccompaniment({
+    config, mutate, encode: job => runCapture("encode", job, 300_000),
+    render: job => runEngineFast("render", job, 300_000),
+  });
+
   async function handle(req, res, url) {
     const p = url.pathname;
+
+    if (p === "/api/daw/accompaniment" && req.method === "POST") {
+      if (req.lanClient || !deps.sameOriginLocalJson?.(req)) {
+        return json(res, 403, { error: "Open Studio on this computer to use Magenta." }), true;
+      }
+      const controller = new AbortController();
+      res.once("close", () => controller.abort());
+      try {
+        const result = await accompaniment(await readBody(req, 4096), controller.signal);
+        if (result.mutation) {
+          const { track, clip } = result.mutation.extra;
+          provNote({ dir: result.root }, {
+            actor: actorOf(req), type: "generate", asset: "audio/" + clip.file,
+            data: { kind: "audio", ...clip.generated, track, clip: clip.id },
+          });
+          mutReply(res, result.mutation);
+        } else if (Buffer.isBuffer(result)) {
+          res.writeHead(200, { "Content-Type": "audio/wav", "Cache-Control": "no-store", "Content-Length": result.length });
+          res.end(result);
+        } else json(res, 200, result);
+      } catch (err) {
+        if (!res.destroyed) failWith(res, err);
+      }
+      return true;
+    }
 
     if (p === "/api/daw/from-stems" && req.method === "POST") {
       if (req.lanClient || !deps.sameOriginLocalJson?.(req)) {
@@ -2286,7 +2322,7 @@ export function createDawRoutes(deps) {
             rendered: regions.filter((r) => r.rendered).length,
             cachedHits: regions.filter((r) => r.cached).length,
             licencesAttached: attached,
-            credits: await creditsOf(slug),
+            credits: await creditsOf(slug, doc),
             lanes: laneStats(),
             ms: Date.now() - t0,
           }), true;
@@ -2882,7 +2918,7 @@ export function createDawRoutes(deps) {
           const slug = safe(b.slug);
           const doc = slug && await readProject(slug);
           if (!doc) throw new Error("No such project.");
-          return json(res, 200, { ok: true, slug, credits: await creditsOf(slug) }), true;
+          return json(res, 200, { ok: true, slug, credits: await creditsOf(slug, doc) }), true;
         }
 
         /* Bounce: render every region, concatenate to one lossless export, and
@@ -2920,7 +2956,7 @@ export function createDawRoutes(deps) {
             ...(aimed ? { target_lufs: Number(targetLufs) } : {}),
             ...(aimed ? { ceiling_db: options.ceiling_db, max_limit_db: options.max_limit_db } : {}),
           }, 300_000);
-          const credits = await creditsOf(slug);
+          const credits = await creditsOf(slug, doc);
           const tagged = await tagBounce(out, doc, credits);
           return json(res, 200, {
             ok: true, slug, file: out, name, format: options.format,
