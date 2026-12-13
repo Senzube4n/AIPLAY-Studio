@@ -655,7 +655,7 @@ console.log("\n§6  the receipt lane");
   ok("a start that went through (Create, Preview, Make image, Render clip) clears \"Couldn't start\", typeof-guarded",
     ["ctaNote", "imgNote", "vidEst"].every((n) => new RegExp(`typeof globalThis\\.aiplayStartOk === "function"\\) globalThis\\.aiplayStartOk\\("${n}"\\)`).test(app))
     && /globalThis\.aiplayStartOk = startOk;/.test(rc)
-    && /state\.lastSpec = \{ \.\.\.spec \};\n[^\n]*\n\s+if \(typeof globalThis\.aiplayStartOk === "function"\) globalThis\.aiplayStartOk\("ctaNote"\);/.test(app));
+    && /state\.lastSpec = \{ \.\.\.spec \};\s+if \(typeof globalThis\.aiplayStartOk === "function"\) globalThis\.aiplayStartOk\("ctaNote"\);/.test(app));
   ok("Settings' \"Let Studio pick\" posts each key's own door, the one \"auto\" is handled at",
     LET_STUDIO_PICK["music.engine"]?.[0] === "/api/music" && LET_STUDIO_PICK["music.engine"][1].value === "auto"
     && LET_STUDIO_PICK["image.engine"]?.[1].imageEngine === "auto" && LET_STUDIO_PICK["art.engine"]?.[1].engine === "auto"
