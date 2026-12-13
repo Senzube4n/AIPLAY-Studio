@@ -10,6 +10,8 @@ import { createListeningLab, listeningPairRequests } from "./listening-lab.js";
 import { createListeningLabRuntime } from "./lab-runtime.js";
 import { buildYue2ComfyGraph, INSTRUMENTAL_PLANNER_LORA } from "../workflow.js";
 import { yue2ComfyFields } from "./yue2-comfy-input.js";
+import { yue2CheckpointInspector } from "./yue2-checkpoint.js";
+import { probeModel } from "../detect.js";
 import { validateYue2StyleAdapter } from "./yue2-style-adapters.js";
 import { requireModelName, modelLeaf, findShelfModel } from "../localmodels.js";
 import { createBatchMusicBridge } from "../batch-music-context.js";
@@ -87,7 +89,8 @@ test("listening store reconciles shared finalized-audio receipts, then detects c
   assert.equal(row.takes[0].state, "failed"); assert.match(row.takes[0].error, /changed after completion/);
 });
 
-function createRouteHarness() {
+function createRouteHarness({ engineDoor = {}, read = async file => ({ family: file === "reviewed" ? "yue2" : "flux",
+  companions: { vae: true }, yue2Layers: { audio: 28, score: 28 } }) } = {}) {
   const batchMusicBridge = createBatchMusicBridge({ submit: async () => {
     throw new Error("Ordinary workflow requests must not submit an internal batch.");
   } });
@@ -100,7 +103,8 @@ function createRouteHarness() {
   const scope = { path, INSTRUMENTAL_PLANNER_LORA, yue2ComfyFields, validateYue2StyleAdapter, requireModelName, modelLeaf, findShelfModel, batchMusicBridge,
     config: { music: { yue2Checkpoint: "global-wrong.safetensors", yue2Lora: "saved-wrong.safetensors",
       yue2LoraClip: INSTRUMENTAL_PLANNER_LORA, engines: { "yue2-comfy": { maxDuration: 300 } }, precision: "int8" }, audioRef: { denoise: .5 } },
-    scanBases: async () => shelf, modelBases: async () => [], probeModel: async file => ({ family: file === "reviewed" ? "yue2" : "flux" }),
+    scanBases: async () => shelf, modelBases: async () => [], engineDoor,
+    yue2CheckpointInspector: engine => yue2CheckpointInspector(engine, read),
     json: (_res, status, value) => ({ status, value }), bareName: value => value, prov: { actorFrom: () => "agent:lab" },
     deriveTitle: () => "Untitled", jobReceipt: job => ({ id: job.id }), jobs: { enqueue: spec => { const job = { ...spec, id: `queued-${queued.length}` }; queued.push(job); return job; } },
     /* Decided above this slice by the paid-song gate (server/cloud-switch.js);
@@ -116,8 +120,74 @@ function createRouteHarness() {
      const batchMusicMetadata = batchMusicBridge.metadata(req); { ${body}`);
   const graphCall = between(runner, "buildYue2ComfyGraph({", ") : buildGraph({") + ")";
   const graph = new Function("buildYue2ComfyGraph", "job", `return ${graphCall};`).bind(null, buildYue2ComfyGraph);
-  return { queued, shelf, request: (body, headers = {}) => route(...Object.values(scope), body, headers), graph };
+  return { queued, shelf, config: scope.config, request: (body, headers = {}) => route(...Object.values(scope), body, headers), graph };
 }
+
+test("local YuE2 picker and Create check both towers and the live loader for explicit and remembered files", async t => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "yue2-depth-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const name = "yue2_3b_int8_convrot.safetensors", full = path.join(dir, name);
+  // The filename and claimed depth deliberately lie. Only a synthetic header
+  // is needed to exercise the same file probe used on real checkpoints.
+  async function header(audio, score, gap = -1) {
+    const data = { __metadata__: { "modelspec.title": "YuE2-RS-FTW-4.6B", num_hidden_layers: "28" },
+      "model.diffusion_model.vae2llm.weight": {}, "first_stage_model.encoder.weight": {} };
+    for (const [prefix, depth] of [["model.diffusion_model", audio], ["text_encoders", score]]) {
+      for (let i = 0; i < depth; i++) if (i !== gap) {
+        data[`${prefix}.model.layers.${i}.input_layernorm.weight`] = {};
+        data[`${prefix}.model.layers.${i}.self_attn.qkv_proj.weight`] = {};
+      }
+    }
+    const body = Buffer.from(JSON.stringify(data)), size = Buffer.alloc(8);
+    size.writeBigUInt64LE(BigInt(body.length));
+    await writeFile(full, Buffer.concat([size, body]));
+  }
+  let version = "0.37.0", checks = 0;
+  const engineDoor = { isOurs: () => true, systemStats: async () => {
+    checks++;
+    if (version === null) throw new Error("offline");
+    return { system: { comfyui_version: version } };
+  } };
+  const f = createRouteHarness({ engineDoor, read: probeModel });
+  f.shelf[0] = { folder: "checkpoints", name, full };
+  f.config.music.yue2Checkpoint = name;
+  const request = { caption: "Piano", lyrics: "Words", lora: "", loraClip: "" };
+  const picker = new Function("config", "scanBases", "modelBases", "modelLeaf", "bareName", "engineDoor", "yue2CheckpointInspector",
+    `let musicChoicesCache = {}; ${between(index, "async function musicModelChoices(cat)", "/* Which collapsible section")} return musicModelChoices;`)(
+    f.config, async () => [f.shelf[0]], async () => [], modelLeaf, s => s.replace(/\.safetensors$/, ""), engineDoor, yue2CheckpointInspector);
+  await header(38, 38);
+  const [unavailable] = await picker([]);
+  assert.match(unavailable.label, /RS FTW 4\.6B/); assert.equal(unavailable.available, false);
+  for (version of ["0.36.0", "0.37.0", "0.47.99", "0.48.0-rc1", undefined, null]) {
+    for (const body of [request, { ...request, checkpoint: name }]) {
+      const r = await f.request(body);
+      assert.equal(r.status, 400); assert.equal(r.value.reason, "yue2-loader");
+      assert.match(r.value.error, /0\.48\.0/); assert.equal(f.queued.length, 0);
+    }
+  }
+  version = "0.48.0";
+  assert.equal((await picker([]))[0].available, true);
+  assert.equal((await f.request(request)).status, 200);
+  assert.equal(f.queued[0].yue2Model, "YuE2 RS FTW 4.6B");
+  assert.equal(f.graph(f.queued[0])[1].inputs.ckpt_name, name);
+  version = "0.49.1";
+  assert.equal((await f.request({ ...request, checkpoint: name })).status, 200);
+  for (const args of [[38, 28], [28, 38], [38, 38, 19], [0, 0], [30, 30]]) {
+    await header(...args);
+    assert.equal((await f.request(request)).value.reason, "checkpoint");
+  }
+  await writeFile(full, "broken");
+  assert.equal((await f.request(request)).value.reason, "checkpoint");
+  assert.equal(f.queued.length, 2);
+  checks = 0; version = "0.36.0";
+  await header(28, 28);
+  assert.match((await picker([]))[0].label, /^YuE2 3B/);
+  assert.equal((await f.request(request)).status, 200); assert.equal(checks, 0);
+  f.config.remoteOnly = true;
+  await header(38, 38);
+  assert.equal((await f.request(request)).status, 200, "a local namesake cannot judge a RunPod model");
+  assert.equal(checks, 0);
+});
 
 test("ordinary workflow requests cannot supply trusted batch metadata through JSON", async () => {
   const f = createRouteHarness();

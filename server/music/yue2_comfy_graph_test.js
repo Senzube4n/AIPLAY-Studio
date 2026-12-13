@@ -19,6 +19,8 @@ import { buildYue2ComfyGraph, STAGE_OF_NODE } from "../workflow.js";
 import { loraTarget, detect, loraFits } from "../detect.js";
 import { PREF_PATHS } from "../config.js";
 import { yue2StyleAdapterFor } from "./yue2-style-adapters.js";
+import { yue2CheckpointInspector } from "./yue2-checkpoint.js";
+import { findShelfModel } from "../localmodels.js";
 
 let pass = 0;
 const failures = [];
@@ -130,12 +132,17 @@ console.log("\n§4  every hand the LoRA passes through names it");
   ok("the FLAC tags name it", /\{ lora: `\$\{job\.lora\} @ \$\{job\.loraStrength \?\? 1\}` \}/.test(index));
   /* Run the actual load branch with the real graph builder. A saved fused
    * pair must not make this one-step, Thinking Off base warm-up invalid. */
-  const warmStart = index.indexOf('const key = `yue2-comfy:${config.music.yue2Checkpoint}`;');
+  const warmStart = index.indexOf("let warmCheckpoint = config.music.yue2Checkpoint;");
   const warmEnd = index.indexOf("/* ACE-Step's own remembered choices", warmStart);
   if (warmStart < 0 || warmEnd <= warmStart) throw new Error("YuE2 warm-up slice moved");
   const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
-  const warm = new AsyncFunction("config", "jobs", "buildYue2ComfyGraph", "yue2StyleAdapterFor",
-    "engineDoor", "prov", "req", "json", "res", index.slice(warmStart, warmEnd).trim().replace(/\}\s*$/, ""));
+  let depth = 28;
+  const warm = new AsyncFunction("findShelfModel", "modelBases", "scanBases", "yue2CheckpointInspector",
+    "config", "jobs", "buildYue2ComfyGraph", "yue2StyleAdapterFor",
+    "engineDoor", "prov", "req", "json", "res", index.slice(warmStart, warmEnd).trim().replace(/\}\s*$/, ""))
+    .bind(null, findShelfModel, async () => [], async () => [{ folder: "checkpoints", name: "yue2_3b_bf16.safetensors", full: "test" }],
+      engine => yue2CheckpointInspector(engine, async () => ({ family: "yue2", companions: { vae: true },
+        yue2Layers: { score: depth, audio: depth } })));
   for (const [label, audio, planner, fused] of [
     ["TRBDR pair", "trbdr_broadside.safetensors", "trbdr_broadside.safetensors", true],
     ["GRVL pair", "grvl_thunder.safetensors", "grvl_thunder.safetensors", true],
@@ -160,6 +167,13 @@ console.log("\n§4  every hand the LoRA passes through names it");
       && graph[2]?.inputs.strength_model === 0.8 && graph[3]?.inputs.lora_name === planner && graph[3]?.inputs.strength_clip === 0.7);
     eq(`${label}: saved adapter preferences are retained`, music, before);
   }
+  depth = 38;
+  const refused = await warm({ music: { yue2Checkpoint: "yue2_3b_bf16.safetensors" } },
+    { loaded: { key: "another" } }, buildYue2ComfyGraph, yue2StyleAdapterFor,
+    { isOurs: () => true, systemStats: async () => ({ system: { comfyui_version: "0.37.0" } }) },
+    {}, {}, (_, status, body) => ({ status, body }), {});
+  ok("Load now refuses 38 layers on an old loader before unloading the current model",
+    refused.status === 400 && refused.body.reason === "yue2-loader");
   ok("the Music tab's choice is saved by its own action",
     /b\.action === "lora"/.test(index) && /config\.music\.yue2Lora = name;/.test(index));
   ok("/api/loras lists every base the engine loads from",

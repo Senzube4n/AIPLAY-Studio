@@ -26,6 +26,7 @@ import fs from "node:fs";
 import path from "node:path";
 import vm from "node:vm";
 import { yue2ComfyFields, COMFY_REFUSALS, SEED_WITH_SCORE, DIAL_RANGES, MAX_SCORE_BYTES } from "./yue2-comfy-input.js";
+import { yue2CheckpointInspector } from "./yue2-checkpoint.js";
 import { buildYue2ComfyGraph, INSTRUMENTAL_PLANNER_LORA } from "../workflow.js";
 import { createMusicTools } from "../chat/music-tools.js";
 import { prepareGgufJob } from "../music-gguf-input.js";
@@ -153,7 +154,9 @@ console.log("\n§3  the route lane: a score on yue2-comfy reaches the graph, or 
   const scope = { batchMusicBridge: {beforeQueue() {}, record() {}}, batchMusicMetadata: {}, path, INSTRUMENTAL_PLANNER_LORA, yue2ComfyFields, validateYue2StyleAdapter, requireModelName, modelLeaf, findShelfModel,
     config: { music: { yue2Checkpoint: "yue2_3b_bf16.safetensors", yue2Lora: null, yue2LoraClip: null,
       engines: { "yue2-comfy": { maxDuration: 360 } }, precision: "int8" }, audioRef: { denoise: 0.5 } },
-    scanBases: async () => shelf, modelBases: async () => [], probeModel: async () => ({ family: "yue2" }),
+    scanBases: async () => shelf, modelBases: async () => [], engineDoor: {},
+    yue2CheckpointInspector: engine => yue2CheckpointInspector(engine, async () =>
+      ({ family: "yue2", companions: { vae: true }, yue2Layers: { audio: 28, score: 28 } })),
     json: (_res, status, value) => ({ status, value }), bareName: (v) => v, prov: { actorFrom: () => "agent:r2b" },
     deriveTitle: () => "Untitled", jobReceipt: (job) => ({ id: job.id }),
     jobs: { enqueue: (spec) => { const job = { ...spec, id: `q${queued.length}` }; queued.push(job); return job; } },

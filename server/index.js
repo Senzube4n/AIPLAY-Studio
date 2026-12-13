@@ -397,6 +397,7 @@ import { refuseLyrics, yueStatus, yueReadinessNote, YUE_MODEL } from "./music/yu
 import { yueGgufStatus } from "./music/yue-gguf.js";
 import { prepareGgufJob } from "./music-gguf-input.js";
 import { yue2ComfyFields } from "./music/yue2-comfy-input.js";
+import { yue2CheckpointInspector } from "./music/yue2-checkpoint.js";
 import { GgufSetup } from "./music/gguf-setup.js";
 /* Where a YuE2 render lands its score: the run folder is adopted by its
  * receipt, and the sheet is engraved so the ♪ badge on the row answers. */
@@ -1842,7 +1843,7 @@ jobs.on("update", async (snap) => {
     steps: isAce ? job.aceSteps : (isYue || isYueComfy) ? (job.narSteps || 32) : h.steps,
     cfg: isAce ? job.aceCfg : isYue ? (job.cfgScale ?? null) : isYueComfy ? 1 : job.cfg,
     model: isGguf ? (job.quantization === "q8_0" ? "YuE2 GGUF Q8" : "YuE2 GGUF Q4")
-      : isYueComfy ? "YuE2 3B (ComfyUI)" : isYue ? "YuE2 3B"
+      : isYueComfy ? `${job.yue2Model || "YuE2"} (ComfyUI)` : isYue ? "YuE2 3B"
       : isAce ? `ACE-Step 1.5 ${aceBuildName(job.aceDit)}`
       : job.viaApi ? "MiniMax Music 3 (API)" : job.model,
     ...(job.viaApi ? { viaApi: true, costUsd: job.costUsd ?? null } : {}),
@@ -2239,18 +2240,20 @@ async function musicModelChoices(cat) {
       });
     }
   }
-  /* YuE2 through ComfyUI: any YuE2 checkpoint in a checkpoints folder the
-   * engine loads from — found by name, one choice per file. */
-  if (config.music.engines["yue2-comfy"] && (!config.musicOnly || comfyWanted)) {
+  /* The name only finds candidates. Inspect both towers before offering a
+   * local checkpoint. RunPod has its own files and loader. */
+  if (!config.remoteOnly && config.music.engines["yue2-comfy"] && (!config.musicOnly || comfyWanted)) {
     const seen = new Set();
+    const inspect = yue2CheckpointInspector(engineDoor);
     const ckpts = (await scanBases(await modelBases()))
       .filter((f) => f.folder === "checkpoints" && /yue2?/i.test(modelLeaf(f.name)) && /\.(safetensors|sft)$/i.test(f.name))
       .filter((f) => (seen.has(f.name) ? false : seen.add(f.name)));
     for (const f of ckpts) {
-      const build = bareName(f.name).replace(/^yue2?[_-]?3b[_-]?/i, "") || bareName(f.name);
+      const { model, available, note } = await inspect(f.full);
+      const build = bareName(f.name).replace(/^yue2?[_-]?(?:3b|rs[_-]ftw[_-]4\.6b)[_-]?/i, "") || bareName(f.name);
       out.push({
         value: `yue2-comfy:${f.name}`, engine: "yue2-comfy", precision: null, checkpoint: f.name,
-        label: `YuE2 3B · ${build}`, available: true, note: "via ComfyUI",
+        label: `${model} · ${build}`, available, note,
       });
     }
     if (!ckpts.length) {
@@ -5495,6 +5498,7 @@ const server = http.createServer(async (req, res) => {
 
       /* YuE2 through ComfyUI: the refusals that cost nothing. */
       let yueLora = null, yueLoraStrength = 1, yueLoraClip = null, yueLoraClipStrength = 1, yueSheet = null, yueCheckpoint = null, yueComfy = null;
+      let yue2Model = null;
       if (musicEngine === "yue2-comfy") {
         if (body.preview) {
           return json(res, 400, { error: "YuE2 has no preview pass: every render is the full model. Press Create instead.", engine: musicEngine, reason: "no-preview" });
@@ -5515,7 +5519,7 @@ const server = http.createServer(async (req, res) => {
         }
         let ckpt = body.checkpoint ?? config.music.yue2Checkpoint ?? (config.remoteOnly ? "yue2_3b_int8_convrot.safetensors" : undefined);
         const shelf = await scanBases(await modelBases());
-        const found = ckpt && findShelfModel(shelf, "checkpoints", ckpt);
+        const found = !config.remoteOnly && ckpt && findShelfModel(shelf, "checkpoints", ckpt);
         if (found) ckpt = found.name;
         if (!found && !config.remoteOnly) {
           /* NONE AT ALL: a fresh install whose music default is YuE2 through
@@ -5537,8 +5541,10 @@ const server = http.createServer(async (req, res) => {
             engine: musicEngine, reason: "weights-missing",
           });
         }
-        if (found && body.checkpoint !== undefined && (await probeModel(found.full)).family !== "yue2") {
-          return json(res, 400, { error: "That checkpoint is not a detected YuE2 model.", reason: "checkpoint" });
+        if (found) {
+          const checked = await yue2CheckpointInspector(engineDoor)(found.full);
+          if (!checked.available) return json(res, 400, { error: checked.note, engine: musicEngine, reason: checked.reason });
+          yue2Model = checked.model;
         }
         yueCheckpoint = ckpt;
         /* The LoRA, if one is named — by this request, else by the Music tab's
@@ -5601,7 +5607,7 @@ const server = http.createServer(async (req, res) => {
           engine: "yue2-comfy",
           cot: ["full", "melody", "off"].includes(body.cot) ? body.cot : "full",
           narSteps: Number(body.narSteps) > 0 ? Math.min(Math.max(Math.round(Number(body.narSteps)), 8), 64) : 32,
-          yue2Checkpoint: yueCheckpoint,
+          yue2Checkpoint: yueCheckpoint, yue2Model,
           lora: yueLora, loraStrength: yueLoraStrength,
           loraClip: yueLoraClip, loraClipStrength: yueLoraClipStrength,
           /* The pump hands these three to buildYue2ComfyGraph (jobs.js); the
@@ -9321,7 +9327,15 @@ const server = http.createServer(async (req, res) => {
         if (config.music.engine !== "yue2-comfy" || !config.music.yue2Checkpoint) {
           return json(res, 400, { error: "Load now is for YuE2 or ACE-Step through ComfyUI. Other models load with their first song." });
         }
-        const key = `yue2-comfy:${config.music.yue2Checkpoint}`;
+        let warmCheckpoint = config.music.yue2Checkpoint;
+        if (!config.remoteOnly) {
+          const found = findShelfModel(await scanBases(await modelBases()), "checkpoints", warmCheckpoint);
+          if (!found) return json(res, 400, { error: "Pick an installed YuE2 checkpoint before loading.", reason: "weights-missing" });
+          const checked = await yue2CheckpointInspector(engineDoor)(found.full);
+          if (!checked.available) return json(res, 400, { error: checked.note, reason: checked.reason });
+          warmCheckpoint = found.name;
+        }
+        const key = `yue2-comfy:${warmCheckpoint}`;
         if (jobs.loaded && jobs.loaded.key !== key) await jobs.unloadModels();
         /* A one-second render with no score plan and one step: enough to put
          * the language model, the audio model and the VAE into ComfyUI. The
@@ -9333,7 +9347,7 @@ const server = http.createServer(async (req, res) => {
         const fusedStyle = yue2StyleAdapterFor(config.music.yue2Lora) || yue2StyleAdapterFor(config.music.yue2LoraClip);
         const graph = buildYue2ComfyGraph({
           caption: "warm-up", lyrics: "", cot: "off", maxDuration: 1, steps: 1,
-          checkpoint: config.music.yue2Checkpoint, seed: Date.now() % 4294967296, prefix: "aiplay_warmup",
+          checkpoint: warmCheckpoint, seed: Date.now() % 4294967296, prefix: "aiplay_warmup",
           lora: fusedStyle ? null : config.music.yue2Lora, loraStrength: config.music.yue2LoraStrength,
           loraClip: fusedStyle ? null : config.music.yue2LoraClip, loraClipStrength: config.music.yue2LoraClipStrength,
         });
@@ -14235,7 +14249,7 @@ server.listen(config.uiPort, LAN.on ? "0.0.0.0" : "127.0.0.1", async () => {
       settle("music", "engine", "yue2-comfy", "The music-only launch runs YuE2, and native YuE2 GGUF is not installed");
     }
     musicChoicesCache.at = 0; defaultsCache.at = 0;
-    console.log(`  music-only mode: YuE2 checkpoint found (${bareName(config.music.yue2Checkpoint)}) — starting ComfyUI for YuE2 3B`);
+    console.log(`  music-only mode: YuE2 checkpoint found (${bareName(config.music.yue2Checkpoint)}) — starting ComfyUI for YuE2`);
   } else if (config.music.engine === "yue2-gguf") {
     /* Full Studio remembering native GGUF where it is not installed (it is a
      * separate native install): every Create would be refused. With a YuE2
@@ -14272,7 +14286,7 @@ server.listen(config.uiPort, LAN.on ? "0.0.0.0" : "127.0.0.1", async () => {
       console.log(`  engine ready — torch ${check.torch}, fused CUDA kernels active`);
       /* The selected music engine's own settings, not MiniMax's regardless. */
       console.log(config.music.engine === "yue2-comfy"
-        ? `  YuE2 3B (ComfyUI) · ${bareName(config.music.yue2Checkpoint) || "no checkpoint chosen"} · dpm_2 / sgm_uniform · 32 steps\n`
+        ? `  YuE2 (ComfyUI) · ${bareName(config.music.yue2Checkpoint) || "no checkpoint chosen"} · dpm_2 / sgm_uniform · 32 steps\n`
         : config.music.engine === "minimax-music3"
           ? `  MiniMax Music 3 · ${config.sampling.sampler} · shift ${config.sampling.shift} · ${config.sampling.steps} steps\n`
           : `  music engine: ${config.music.engines[config.music.engine]?.label || config.music.engine}\n`);
