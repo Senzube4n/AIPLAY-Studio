@@ -4,6 +4,7 @@ import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync, mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { ggufPaths } from "./music/gguf-paths.js";
 const base = path.resolve(tmpdir()), temporary = mkdtempSync(path.join(base, "aiplay-native-config-test-"));
 after(() => {
   assert.equal(path.dirname(path.resolve(temporary)), base);
@@ -25,9 +26,30 @@ function load(extra = {}, appdata = path.join(temporary, "empty")) {
 }
 test("optional native engine is discoverable before install and defaults under appdata", () => {
   const config = load(); assert.ok(config.entry); assert.equal(config.native.enabled, true);
-  assert.equal(config.native.cli, path.join(config.dataDir, "yue2-gguf", "runtime", "audiocpp_cli.exe"));
+  assert.equal(config.native.cli, path.join(config.dataDir, "yue2-gguf", "runtime",
+    process.platform === "win32" ? "audiocpp_cli.exe" : "audiocpp_cli"));
   assert.equal(config.native.modelDir, path.join(config.dataDir, "yue2-gguf", "models"));
   assert.equal(config.musicOnly, false); assert.equal(config.comfyAutoStart, true);
+});
+test("native defaults follow the host and explicit paths always win", () => {
+  const data = path.join(temporary, "native");
+  const unix = path.join(data, "yue2-gguf", "runtime", "audiocpp_cli");
+  const windows = unix + ".exe";
+  const get = (platform, settings = {}, env = {}) => ggufPaths(data, settings, { platform, env });
+  mkdirSync(path.dirname(unix), { recursive: true });
+  assert.equal(get("linux").cli, unix);
+  writeFileSync(windows, "legacy");
+  assert.equal(get("linux").cli, windows);
+  writeFileSync(unix, "native");
+  assert.equal(get("linux").cli, unix);
+  assert.equal(get("darwin").cli, unix);
+  assert.equal(get("win32").cli, windows);
+  const saved = { audioCppCli: unix + "-custom.exe", yueGgufModelDir: path.join(data, "other") };
+  assert.deepEqual(get("linux", saved), { cli: saved.audioCppCli, modelDir: saved.yueGgufModelDir });
+  const env = { AIPLAY_AUDIOCPP_CLI: unix + "-override", AIPLAY_YUE_GGUF_MODEL_DIR: data };
+  assert.deepEqual(get("linux", saved, env), { cli: env.AIPLAY_AUDIOCPP_CLI, modelDir: data });
+  writeFileSync(path.join(data, "settings.json"), JSON.stringify(saved));
+  assert.equal(load(env, data).native.cli, env.AIPLAY_AUDIOCPP_CLI);
 });
 test("music-only uses native, never defaults to a benchmark rig or Comfy output", () => {
   const config = load({ AIPLAY_MUSIC_ONLY: "1" });

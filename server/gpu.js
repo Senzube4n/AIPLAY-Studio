@@ -120,17 +120,23 @@ function startHelper() {
   process.once("exit", () => { try { proc.kill(); } catch { /* gone */ } });
 }
 
+function namedAdapter(adapters, wantName) {
+  const want = String(wantName || "").toLowerCase().trim();
+  if (!want) return null;
+  const name = (a) => String(a.name || "").toLowerCase().trim();
+  const exact = adapters.find((a) => name(a) === want);
+  if (exact) return exact;
+  // Avoid mistaking a 4070 Ti for a 4070 when torch omits the vendor.
+  const matches = adapters.filter((a) => name(a) && (name(a).endsWith(" " + want) || want.endsWith(" " + name(a))));
+  return matches.length === 1 ? matches[0] : null;
+}
+
 /** The adapter Studio renders on: the one the engine or setup named, else the
  *  card with the most dedicated memory (the discrete card beside an iGPU). */
 export function pickAdapter(adapters, wantName = "") {
   const real = (adapters || []).filter((a) => a && Number(a.totalMb) > 0);
   if (!real.length) return null;
-  const want = String(wantName || "").toLowerCase().trim();
-  if (want) {
-    const hit = real.find((a) => { const n = String(a.name).toLowerCase(); return n.includes(want) || want.includes(n); });
-    if (hit) return hit;
-  }
-  return real.slice().sort((a, b) => Number(b.totalMb) - Number(a.totalMb))[0];
+  return namedAdapter(real, wantName) || real.sort((a, b) => Number(b.totalMb) - Number(a.totalMb))[0];
 }
 
 /** A helper reading as a gpuStatus() row, or null when there is none or it is stale. */
@@ -155,19 +161,23 @@ export function readAmdSysfs(root = "/sys/class/drm", name = "") {
   if (process.platform !== "linux" && root === "/sys/class/drm") return null;
   let cards = [];
   try { cards = readdirSync(root).filter((c) => /^card\d+$/.test(c)); } catch { return null; }
-  let best = null;
+  const readings = [];
   for (const c of cards) {
     const dev = path.join(root, c, "device");
-    const num = (f) => { try { return Number(readFileSync(path.join(dev, f), "utf8").trim()); } catch { return NaN; } };
+    const text = (f) => { try { return readFileSync(path.join(dev, f), "utf8").trim(); } catch { return ""; } };
+    const num = (f) => Number(text(f) || NaN);
+    const vendor = text("vendor").toLowerCase();
+    if (vendor && vendor !== "0x1002") continue;
     const total = num("mem_info_vram_total");
-    if (!(total > 0)) continue;
+    if (!Number.isFinite(total) || total <= 0) continue;
     const used = num("mem_info_vram_used"), busy = num("gpu_busy_percent");
-    const row = { totalMb: Math.round(total / 1048576), usedMb: used >= 0 ? Math.round(used / 1048576) : null,
-      utilPct: busy >= 0 ? busy : null };
-    if (!best || row.totalMb > best.totalMb) best = row;
+    readings.push({ name: text("product_name") || null, totalMb: Math.round(total / 1048576),
+      usedMb: used >= 0 && used <= total ? Math.round(used / 1048576) : null,
+      utilPct: busy >= 0 && busy <= 100 ? busy : null });
   }
+  const best = pickAdapter(readings, name);
   if (!best) return null;
-  return { name: name || "AMD GPU", ...best, vendor: "amd", source: "amdgpu (sysfs)",
+  return { ...best, name: best.name || name || "AMD GPU", vendor: "amd", source: "amdgpu (sysfs)",
     note: "Driver-reported. PyTorch holds freed blocks, so this reads high." };
 }
 
@@ -176,6 +186,22 @@ function noSmi() {
   startHelper();
   const want = (engineReading || config.gpu)?.name || "";
   return fromAdapters(helperReading, want) || readAmdSysfs(undefined, want) || fallback();
+}
+
+/** Prefer the engine's named NVIDIA adapter. Without a match, preserve the
+ * first valid device in driver order, as setup and the rest of Studio do. */
+export function fromSmiOutput(out, wantName = "") {
+  const rows = [];
+  const counter = (s, max) => s && Number(s) >= 0 && Number(s) <= max ? Number(s) : null;
+  for (const line of out.split(/\r?\n/)) {
+    const [name, total, used, util] = line.split(",").map((s) => s.trim());
+    const totalMb = Number(total);
+    if (!name || !Number.isFinite(totalMb) || totalMb <= 0) continue;
+    rows.push({ name, totalMb, usedMb: counter(used, totalMb), utilPct: counter(util, 100) });
+  }
+  const selected = namedAdapter(rows, wantName) || rows[0];
+  return selected ? { ...selected, vendor: "nvidia", source: "nvidia-smi",
+    note: "Driver-reported. PyTorch holds freed blocks, so this reads high." } : null;
 }
 
 function read() {
@@ -190,21 +216,11 @@ function read() {
       return resolve(noSmi());
     }
     proc.stdout.on("data", (d) => (out += d));
-    proc.on("error", (e) => { if (e?.code === "ENOENT") smiMissing = true; resolve(noSmi()); });
-    proc.on("exit", (code) => {
+    proc.on("error", (e) => { if (e?.code === "ENOENT") smiMissing = true; });
+    // Wait for stdout to drain before choosing among all adapters.
+    proc.on("close", (code) => {
       if (code !== 0) return resolve(noSmi());
-      const [name, total, used, util] = out.split("\n")[0].split(",").map((s) => s.trim());
-      if (!total) return resolve(noSmi());
-      resolve({
-        name,
-        totalMb: Number(total),
-        usedMb: Number(used),
-        utilPct: Number(util),
-        vendor: "nvidia",
-        source: "nvidia-smi",
-        // Stated plainly so the UI cannot imply more precision than exists.
-        note: "Driver-reported. PyTorch holds freed blocks, so this reads high.",
-      });
+      resolve(fromSmiOutput(out, engineReading?.name || config.gpu?.name) || noSmi());
     });
   });
 }

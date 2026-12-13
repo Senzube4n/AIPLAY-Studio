@@ -13,6 +13,7 @@ import path from "node:path";
 import os from "node:os";
 import { fileURLToPath } from "node:url";
 import { scanBasesSync, findShelfModel, modelName, engineBasesSync } from "./localmodels.js";
+import { ggufPaths } from "./music/gguf-paths.js";
 
 /**
  * Where the settings a user can change actually live.
@@ -931,10 +932,7 @@ export const config = {
     // Discoverable before installation. Only an explicit environment disable
     // removes permission to execute; availability is checked separately.
     enabled: process.env.AIPLAY_YUE_GGUF_ENABLED !== "0",
-    cli: process.env.AIPLAY_AUDIOCPP_CLI || saved.audioCppCli
-      || path.join(APPDATA, "yue2-gguf", "runtime", "audiocpp_cli.exe"),
-    modelDir: process.env.AIPLAY_YUE_GGUF_MODEL_DIR || saved.yueGgufModelDir
-      || path.join(APPDATA, "yue2-gguf", "models"),
+    ...ggufPaths(APPDATA, saved),
     threads: Number(process.env.AIPLAY_YUE_GGUF_THREADS || saved.yueGgufThreads || 8),
     // "auto" reads the backends the runtime was built with and picks the best
     // one for this card (music/yue-gguf.js pickBackend). cuda|hip|vulkan|cpu forces one.

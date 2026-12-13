@@ -36,7 +36,7 @@ import os from "node:os";
 import {
   MODEL_FOLDERS, folderGroup, shelfOf, samePath, uniqueDirs,
   extraBases, scanBases, scanBasesSync, findShelfModel, modelName, resolveGraphModels,
-  countByFolder, writeModelPathsYaml, applyModelOverrides,
+  countByFolder, writeModelPathsYaml, applyModelOverrides, pickFolderDialog,
 } from "./localmodels.js";
 
 let pass = 0;
@@ -48,6 +48,34 @@ function ok(label, cond, detail = "") {
 
 const tmp = await mkdtemp(path.join(os.tmpdir(), "aiplay-localmodels-"));
 try {
+
+/* Linux desktop dialogs use argv, never a shell or a network scan. */
+{
+  const calls = [];
+  const start = "/home/a/AI 'models' & data";
+  const pick = (env, codes = []) => pickFolderDialog(start, "Choose models", {
+    platform: "linux", env, run(exe, args, opts, done) {
+      calls.push({ exe, args, opts });
+      const code = codes.shift();
+      done(code ? { code } : null, "/home/a/models \n");
+    },
+  });
+  ok("headless Linux opens no dialog", (await pick({})).unsupported && !calls.length);
+  const zen = await pick({ WAYLAND_DISPLAY: "wayland-0" });
+  ok("Zenity preserves spaces and receives a single filename argument", zen.path === "/home/a/models "
+    && calls.length === 1 && calls[0].exe === "zenity" && !calls[0].opts.shell
+    && calls[0].args.includes(`--filename=${start}/`));
+  calls.length = 0;
+  const x = { DISPLAY: ":0" };
+  ok("cancelling never prompts again", (await pick(x, [1])).path === null && calls.length === 1);
+  calls.length = 0;
+  ok("a missing Zenity falls back to KDialog", (await pick(x, ["ENOENT"])).path === "/home/a/models "
+    && calls.length === 2 && calls[1].exe === "kdialog" && calls[1].args[1] === start);
+  ok("KDialog cancellation is not a failure", (await pick(x, ["ENOENT", 1])).path === null);
+  ok("no installed dialog leaves manual entry available", (await pick(x, ["ENOENT", "ENOENT"])).unsupported);
+  calls.length = 0;
+  ok("a failed dialog is not a selection", (await pick(x, ["ETIMEDOUT"])).error && calls.length === 1);
+}
 
 /* ── the shelves ComfyUI treats as one ─────────────────────────────────── */
 {

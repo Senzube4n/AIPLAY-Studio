@@ -30,6 +30,7 @@ import { appVersion, versionLine } from "../server/version.js";
 import { checkUpdates, lastCheck, updateSentence } from "../server/updates.js";
 import { selfUpdate, updateSource } from "../server/selfupdate.js";
 import { musicCards } from "./musiccard.mjs";
+import { ggufPaths } from "../server/music/gguf-paths.js";
 import { lanAddresses, newLanKey } from "../server/lan.js";
 import { availableOptions, cleanValues, buildLaunchArgs, effectiveValues, hasAmdMusicFix, OPTIONS_REV, FIX_MODES, fixMode, fixApplies, vendorOf, autoVramFlags } from "../server/comfyargs.js";
 import { ffmpegPath, ffprobePath } from "../server/clipjoin.js";
@@ -315,12 +316,16 @@ async function systemCheck({ redetect = false } = {}) {
    * build on NVIDIA, its Vulkan build on AMD/Intel and its CPU build without a
    * card (server/music/gguf-setup.js). Installed means the runtime AND a model
    * file are there; which runtime it is comes from setup's own receipt. */
-  const ggufCli = settings.audioCppCli || path.join(APPDATA, "yue2-gguf", "runtime", "audiocpp_cli.exe");
-  const ggufModels = settings.yueGgufModelDir || path.join(APPDATA, "yue2-gguf", "models");
-  const ggufInstalled = existsSync(ggufCli)
+  const { cli: ggufCli, modelDir: ggufModels } = ggufPaths(APPDATA, settings);
+  const ggufDisabled = process.env.AIPLAY_YUE_GGUF_ENABLED === "0";
+  const autoInstall = process.platform === "win32" && process.arch === "x64";
+  const ggufInstalled = !ggufDisabled && typeof ggufCli === "string" && path.isAbsolute(ggufCli) && existsSync(ggufCli)
+    && typeof ggufModels === "string" && path.isAbsolute(ggufModels)
     && ["yue2-3b-q4_0.gguf", "yue2-3b-q8_0.gguf"].some((n) => existsSync(path.join(ggufModels, n)));
-  const ggufKind = (await readJson(path.join(path.dirname(ggufCli), "installation.json")))?.runtimeKind
-    || (ggufInstalled ? "cuda" : null);   // a receipt without the field predates Vulkan: the CUDA kit
+  const ggufReceipt = ggufInstalled && await readJson(path.join(path.dirname(ggufCli), "installation.json"));
+  // A legacy installer receipt predates Vulkan. A user-supplied CLI without
+  // a receipt could use any backend, so don't assume CUDA on an AMD machine.
+  const ggufKind = ggufReceipt?.runtimeKind || (ggufReceipt ? "cuda" : null);
   const GGUF_RUNS_ON = { cuda: "NVIDIA CUDA", vulkan: "Vulkan", cpu: "the CPU" };
   // Only a CUDA build on a card that is not NVIDIA is a problem (it would fall back to the CPU).
   const ggufMismatch = ggufInstalled && ggufKind === "cuda" && vendor && vendor !== "nvidia";
@@ -376,8 +381,11 @@ async function systemCheck({ redetect = false } = {}) {
         : amdMusicFixed ? "renders on AMD with PyTorch attention and CUDA graphs off (this launch)"
         : "Broken on AMD with this launch. Turn on PyTorch attention and Disable CUDA graphs under Advanced." },
     { id: "gguf", label: "Native YuE2 GGUF", status: !ggufInstalled ? "off" : ggufMismatch ? "warn" : "ok",
-      value: ggufInstalled ? `installed · runs on ${GGUF_RUNS_ON[ggufKind] || ggufKind}` : "not installed",
-      detail: ggufMismatch ? "This is the NVIDIA build on a non-NVIDIA card. Reinstall it from Models to get the Vulkan build."
+      value: ggufDisabled ? "disabled" : !ggufInstalled ? "not installed"
+        : ggufKind ? `installed · runs on ${GGUF_RUNS_ON[ggufKind] || ggufKind}` : "installed",
+      detail: ggufDisabled ? "Disabled by AIPLAY_YUE_GGUF_ENABLED=0."
+        : !autoInstall && (!ggufInstalled || ggufMismatch) ? "Supply a compatible audio.cpp CLI and YuE2 GGUF weights."
+        : ggufMismatch ? "This is the NVIDIA build on a non-NVIDIA card. Reinstall it from Models to get the Vulkan build."
         : ggufInstalled ? "no ComfyUI needed"
         : "Any card (CUDA on NVIDIA, Vulkan on AMD and Intel, or the CPU) · install from Models · no ComfyUI needed" },
     ffmpegItem({ ffmpeg, ffprobe }),
@@ -396,7 +404,7 @@ async function systemCheck({ redetect = false } = {}) {
   const comfyVerdict = yue2ComfyVerdict(gpu, totalmem());
   const cards = musicCards({
     prefs: settings.prefs || {}, api: settings.api || null, yue2, comfyOk, ggufOk,
-    ggufPrecisions: ["q4_0", "q8_0"].filter((p) => existsSync(path.join(ggufModels, `yue2-3b-${p}.gguf`))),
+    ggufPrecisions: ggufOk ? ["q4_0", "q8_0"].filter((p) => existsSync(path.join(ggufModels, `yue2-3b-${p}.gguf`))) : [],
     minimaxReady, vendor, cardRead: !!gpu?.totalMb, amdMusicFixed, comfyFits: comfyVerdict.fits, comfyShort: comfyVerdict.short,
   });
   const musicVia = cards.music.via;
@@ -412,7 +420,9 @@ async function systemCheck({ redetect = false } = {}) {
       available: nodeMajor >= 20,
       engine: cards.music.engine,
       warn: !musicVia
-        ? (ggufMismatch ? "The installed GGUF runtime is the NVIDIA build. Reinstall it from the Models screen after launch."
+        ? (ggufDisabled ? "Native YuE2 GGUF is disabled. Choose a ComfyUI music model."
+          : !autoInstall ? "Supply a compatible audio.cpp CLI and YuE2 GGUF weights, or use a YuE2 checkpoint in ComfyUI."
+          : ggufMismatch ? "The installed GGUF runtime is the NVIDIA build. Reinstall it from the Models screen after launch."
           : "Install YuE2 GGUF from the Models screen after launch (any card), or put a YuE2 checkpoint in ComfyUI's models/checkpoints.")
         : null,
       note: musicOnlyNote(musicVia === "yue2-comfy"),
@@ -679,7 +689,7 @@ async function chooseComfyInstall(rig, { browse = false } = {}) {
     if (browse) {
       const saved = (await readJson(SETTINGS)) || {};
       const picked = await pickFolderDialog(saved.rig || "", "Choose your ComfyUI folder (or the folder containing it)");
-      if (picked.unsupported) return { error: "The folder picker is Windows-only. Paste a ComfyUI folder in the chooser." };
+      if (picked.unsupported) return { error: "No folder picker available. Paste a ComfyUI folder in the chooser." };
       if (picked.error) return { error: picked.error };
       if (!picked.path) return { cancelled: true };
       rig = picked.path;
@@ -705,7 +715,7 @@ async function chooseFolder(what) {
 
   if (what === "models") {
     const r = await ask(settings.modelsDir, MODELS_PROMPT);
-    if (r.unsupported) return { error: "The folder picker is Windows-only. Set \"modelsDir\" in settings.json." };
+    if (r.unsupported) return { error: "No folder picker available. Set \"modelsDir\" in settings.json." };
     if (r.error) return { error: r.error };
     if (!r.path) return { cancelled: true };
     const files = await scanBases([r.path]);
@@ -714,11 +724,9 @@ async function chooseFolder(what) {
     /* The folder being left keeps working, exactly as on the Models screen:
      * remembered in `modelsAlso`, still checked and still loaded from, so a
      * new folder for downloads never makes what is already there look missing. */
-    const key = (d) => path.resolve(String(d)).replace(/[\\/]+$/, "").toLowerCase();
     const prev = settings.modelsDir || (settings.rig ? path.join(settings.rig, "ComfyUI", "models") : null);
-    const also = [...(Array.isArray(settings.modelsAlso) ? settings.modelsAlso : []),
-      ...(prev && existsSync(prev) ? [prev] : [])]
-      .filter((d, i, all) => key(d) !== key(r.path) && all.findIndex((x) => key(x) === key(d)) === i);
+    const also = uniqueDirs([r.path, ...(Array.isArray(settings.modelsAlso) ? settings.modelsAlso : []),
+      ...(prev && existsSync(prev) ? [prev] : [])]).slice(1);
     await saveSettings({ modelsDir: r.path, modelsDirPinned: true, modelsAlso: also });
     checkCache = null;
     return {
@@ -779,7 +787,7 @@ async function saveAdvanced(b) {
       const s = (await readJson(SETTINGS)) || {};
       const r = await pickFolderDialog(s[key] || (s.rig ? path.join(s.rig, "ComfyUI", f.what) : ""),
         f.what === "output" ? "Choose the folder ComfyUI saves songs and pictures to" : "Choose the folder ComfyUI reads input files from");
-      if (r.unsupported) return { error: "The folder picker is Windows-only." };
+      if (r.unsupported) return { error: "No folder picker available on this desktop." };
       if (r.error) return { error: r.error };
       if (r.path) await saveSettings({ [key]: r.path });
     }

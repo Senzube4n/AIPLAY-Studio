@@ -66,6 +66,10 @@ export function defaultComfyRoots({ home = homedir(), env = process.env, platfor
   return [path.join(env.AIPLAY_APPDATA || path.join(home, ".aiplay-studio"), "engine"),
     path.join(home, "ComfyUI"), path.join(home, "Documents", "ComfyUI"), path.join(home, "Desktop", "ComfyUI"),
     path.join(home, "ComfyUI-Installs"),
+    ...(platform === "linux" ? [
+      path.join(env.XDG_DATA_HOME || path.join(home, ".local", "share"), "ComfyUI"),
+      path.join(home, "AI", "ComfyUI"),
+    ] : []),
     ...(platform === "win32" ? [env.LOCALAPPDATA || path.join(home, "AppData", "Local"),
       path.join(env.LOCALAPPDATA || path.join(home, "AppData", "Local"), "Programs"),
       env.APPDATA || path.join(home, "AppData", "Roaming"),

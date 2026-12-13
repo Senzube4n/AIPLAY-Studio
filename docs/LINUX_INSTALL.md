@@ -20,8 +20,18 @@ and data preservation. It does not certify GPU drivers or generated media.
 
 **Native YuE2 GGUF's automatic runtime installer remains Windows x64 only.**
 On Linux, use a compatible ComfyUI music workflow or supply a compatible native
-CLI yourself. A successful Studio install does not mean every model fits or
+CLI yourself. Studio looks for an executable `audiocpp_cli` in
+`~/.aiplay-studio/yue2-gguf/runtime/` and the matching weights and sidecars in
+`~/.aiplay-studio/yue2-gguf/models/`. To use another location, set
+`AIPLAY_AUDIOCPP_CLI` to the absolute executable path and
+`AIPLAY_YUE_GGUF_MODEL_DIR` to the model folder before starting the launcher.
+A successful Studio install does not mean every model fits or
 runs on every graphics card. The model's licence still applies.
+
+On Linux, the ComfyUI chooser also checks `~/AI/ComfyUI` and
+`~/.local/share/ComfyUI` (or `$XDG_DATA_HOME/ComfyUI` if set). The folder
+picker uses Zenity or KDialog on X11 and Wayland. On a headless system
+or without either tool, paste the path into the ComfyUI chooser.
 
 ## Updates, repair and removal
 

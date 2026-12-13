@@ -13,7 +13,7 @@ import { mkdtemp, mkdir, writeFile, rm } from "node:fs/promises";
 import { readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { pickAdapter, fromAdapters, readAmdSysfs } from "./gpu.js";
+import { pickAdapter, fromAdapters, fromSmiOutput, readAmdSysfs } from "./gpu.js";
 
 const src = (rel) => readFileSync(new URL(rel, import.meta.url), "utf8").replace(/\r\n/g, "\n");
 
@@ -58,8 +58,30 @@ test("amdgpu on Linux: the numbers in its own files", async () => {
     assert.deepEqual({ name: r.name, totalMb: r.totalMb, usedMb: r.usedMb, utilPct: r.utilPct, vendor: r.vendor },
       { name: "AMD Radeon RX 7900 XTX", totalMb: 16384, usedMb: 3072, utilPct: 41, vendor: "amd" });
     assert.equal(r.source, "amdgpu (sysfs)");
+    await card("card2", { vendor: "0x8086", mem_info_vram_total: 32 * 1024 * 1048576 });
+    await card("card1", { vendor: "0x1002", product_name: "AMD Radeon RX 7900 XTX" });
+    await card("card0", { vendor: "0x1002", product_name: "AMD Radeon 780M", gpu_busy_percent: "" });
+    assert.equal(readAmdSysfs(root).name, "AMD Radeon RX 7900 XTX", "ignore non-AMD vendor IDs");
+    const small = readAmdSysfs(root, "Radeon 780M");
+    assert.equal(small.totalMb, 512, "the named card wins over the largest one");
+    assert.equal(small.utilPct, null, "an empty counter is unknown");
     assert.equal(readAmdSysfs(path.join(root, "missing")), null);
   } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test("nvidia-smi follows the named card, otherwise the first valid device", () => {
+  const smi = "bad, N/A, N/A, N/A\r\nNVIDIA GeForce RTX 4070, 12288, 350, 0\r\n"
+    + "NVIDIA GeForce RTX 4070 Ti SUPER, 16376, 993, 97\r\n";
+  assert.equal(fromSmiOutput(smi).totalMb, 12288);
+  assert.equal(fromSmiOutput(smi, "unrelated card").utilPct, 0);
+  const chosen = fromSmiOutput(smi, "NVIDIA GeForce RTX 4070 Ti SUPER");
+  assert.equal(chosen.totalMb, 16376);
+  assert.equal(chosen.usedMb, 993);
+  assert.equal(fromSmiOutput(smi, "rtx 4070 ti super").utilPct, 97);
+  assert.equal(fromSmiOutput("unavailable, N/A, ,"), null);
+  const unknown = fromSmiOutput("test card, 2048, [N/A], ");
+  assert.equal(unknown.usedMb, null);
+  assert.equal(unknown.utilPct, null);
 });
 
 test("the gates that refuse a render still read nvidia-smi only", () => {

@@ -37,6 +37,17 @@ test("Desktop registry locations follow Windows, macOS and Linux data directorie
   }
 });
 
+test("Linux finds local ComfyUI under XDG data or ~/AI without changing explicit search roots", async (t) => {
+  const home = await temporary(t);
+  const xdg = await fixture(home, "xdg", "ComfyUI/.venv/bin/python");
+  const ai = await fixture(home, "AI", "ComfyUI/venv/bin/python3");
+  const roots = (env = {}) => defaultComfyRoots({ home, env, platform: "linux" });
+  assert.ok(roots().includes(path.join(home, ".local", "share", "ComfyUI")));
+  assert.deepEqual(roots({ AIPLAY_COMFY_SEARCH_ROOTS: "[]" }), []);
+  const installs = await discoverComfyInstalls({ roots: roots({ XDG_DATA_HOME: xdg }), desktopDir: home });
+  assert.deepEqual(installs.map((r) => r.rig), [xdg, ai]);
+});
+
 test("discovery names Desktop installs, excludes cloud and deduplicates direct/source paths", async (t) => {
   const root = await temporary(t);
   const desktop = path.join(root, "registry");

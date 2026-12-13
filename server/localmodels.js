@@ -302,10 +302,8 @@ export function applyModelOverrides(graph, overrides) {
 }
 
 /**
- * The OS folder picker, on the machine Studio runs on — which is the machine
- * the browser is on, since Studio only listens on loopback.
- * Resolves { path } (null when cancelled), { unsupported } off Windows, or
- * { error }.
+ * The OS folder picker on Studio's machine. Resolves { path } (null when
+ * cancelled), { unsupported } without a desktop picker, or { error }.
  *
  * The caption is a parameter because the launcher asks for the other folder
  * Studio cannot guess — the ComfyUI install — through the same dialog, and a
@@ -313,8 +311,29 @@ export function applyModelOverrides(graph, overrides) {
  */
 export const MODELS_PROMPT =
   "Choose the folder that holds your models (the one containing checkpoints, diffusion_models, vae, ...)";
-export function pickFolderDialog(start = "", description = MODELS_PROMPT) {
-  if (process.platform !== "win32") return Promise.resolve({ unsupported: true });
+export function pickFolderDialog(start = "", description = MODELS_PROMPT, {
+  platform = process.platform, env = process.env, run = execFile,
+} = {}) {
+  if (platform === "linux" && (env.DISPLAY || env.WAYLAND_DISPLAY)) {
+    const dir = typeof start === "string" && path.posix.isAbsolute(start) ? start : "";
+    const options = { timeout: 10 * 60_000 };
+    return new Promise((resolve) => {
+      const finish = (err, stdout) => {
+        if (!err) return resolve({ path: stdout.replace(/\n$/, "") || null });
+        if (err.code === 1) return resolve({ path: null });
+        if (err.code === "ENOENT") return resolve({ unsupported: true });
+        resolve({ error: "Could not open the folder picker." });
+      };
+      const args = ["--file-selection", "--directory", `--title=${description}`];
+      if (dir) args.push(`--filename=${dir.endsWith("/") ? dir : dir + "/"}`);
+      run("zenity", args, options, (err, stdout) => {
+        // A cancellation or a timeout should never open a second dialog.
+        if (err?.code !== "ENOENT") return finish(err, stdout);
+        run("kdialog", ["--getexistingdirectory", dir || ".", "--title", description], options, finish);
+      });
+    });
+  }
+  if (platform !== "win32") return Promise.resolve({ unsupported: true });
   const lit = (s) => `'${String(s).replace(/'/g, "''")}'`;
   const ps = [
     "[Console]::OutputEncoding=[Text.Encoding]::UTF8",
@@ -327,7 +346,7 @@ export function pickFolderDialog(start = "", description = MODELS_PROMPT) {
     "if($d.ShowDialog($o) -eq [System.Windows.Forms.DialogResult]::OK){[Console]::Out.Write($d.SelectedPath)}",
   ].join(";");
   return new Promise((resolve) => {
-    execFile("powershell.exe", ["-NoProfile", "-STA", "-Command", ps],
+    run("powershell.exe", ["-NoProfile", "-STA", "-Command", ps],
       { timeout: 10 * 60_000, windowsHide: true },
       (err, stdout) => resolve(err
         ? { error: String(err.message || err).split("\n")[0] }
