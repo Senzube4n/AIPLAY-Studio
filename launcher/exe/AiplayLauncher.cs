@@ -164,8 +164,11 @@ static class Program
 
     static bool DepsPresent(string root)
     {
-        foreach (var pkg in new[] { "ws", "three", "gltf-validator", "@pixiv/three-vrm", "ag-psd" })
+        foreach (var pkg in new[] { "ws", "three", "gltf-validator", "@pixiv/three-vrm", "ag-psd",
+            "quickjs-emscripten-core", "@jitl/quickjs-wasmfile-release-sync" })
             if (!Directory.Exists(Path.Combine(root, "node_modules", pkg))) return false;
+        if (!File.Exists(Path.Combine(root, "node_modules", "@jitl/quickjs-wasmfile-release-sync",
+            "dist", "emscripten-module.wasm"))) return false;
         return true;
     }
 }

@@ -682,6 +682,15 @@ RUNTIME DEPENDENCIES (separate installations)
                            No StandRig source or sample character art ships
                            with Studio.
 
+    QuickJS (npm)          Studio's read-only MCP Code Mode worker uses
+                           quickjs-emscripten-core and
+                           @jitl/quickjs-wasmfile-release-sync. Both depend on
+                           @jitl/quickjs-ffi-types. All three are version 0.32.0,
+                           MIT, copyright (c) 2019-2024 Jake Teton-Landis.
+                           The WebAssembly package includes the QuickJS engine,
+                           MIT, copyright (c) 2017-2021 Fabrice Bellard and
+                           copyright (c) 2017-2021 Charlie Gordon.
+
     @pixiv/three-vrm 3.5.5 MIT, copyright (c) 2019-2026 pixiv Inc. Local VRM
                            preview, expressions, MToon materials and spring
                            bones. Its original LICENSE is served locally at
@@ -702,10 +711,10 @@ RUNTIME DEPENDENCIES (separate installations)
                            @pixiv/types-vrmc-springbone-extended-collider-1.0
                            @pixiv/types-vrmc-vrm-1.0
 
-                           npm installs these four direct dependencies and
-                           thirteen transitive packages with
-                           `npm install --omit=dev`. Keep each package's
-                           LICENSE in node_modules when redistributing it.
+                           npm installs the packages in package-lock.json
+                           with `npm ci --omit=dev --ignore-scripts`.
+                           Keep each package's LICENSE in node_modules
+                           when redistributing it.
                            Avatar model licenses are separate and retained
                            in their embedded VRM metadata.
     Basic Pitch            Apache-2.0 (Spotify AB, copyright 2022) — automatic

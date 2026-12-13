@@ -36,6 +36,8 @@ if not exist "node_modules\three" goto :deps
 if not exist "node_modules\gltf-validator" goto :deps
 if not exist "node_modules\@pixiv\three-vrm" goto :deps
 if not exist "node_modules\ag-psd" goto :deps
+if not exist "node_modules\quickjs-emscripten-core" goto :deps
+if not exist "node_modules\@jitl\quickjs-wasmfile-release-sync\dist\emscripten-module.wasm" goto :deps
 goto :ready
 :deps
 echo   Fetching dependencies (a few seconds)...

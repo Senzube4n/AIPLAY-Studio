@@ -413,7 +413,7 @@ you will read is comments explaining each one. Here is what that is.
 
 1. **Checks for Node.js.** If it is missing, it says so and stops. Nothing else
    happens.
-2. **Fetches npm dependencies** on first run. The five direct packages are:
+2. **Fetches npm dependencies** on first run. Studio uses these direct packages.
 
    | Package | Licence | What it is for |
    | --- | --- | --- |
@@ -422,6 +422,11 @@ you will read is comments explaining each one. Here is what that is.
    | `gltf-validator` | Apache-2.0 (Khronos) | The official glTF validator used for uploaded avatars |
    | `@pixiv/three-vrm` | MIT (pixiv Inc.) | Local VRM avatars, expressions, MToon materials and spring bones |
    | `ag-psd` | MIT | Writes layered PSDs from saved image documents for StandRig |
+   | `quickjs-emscripten-core` | MIT | Runs read-only MCP Code Mode workflows in a separate worker |
+   | `@jitl/quickjs-wasmfile-release-sync` | MIT | Provides the QuickJS WebAssembly engine for that worker |
+
+   Both QuickJS packages use version 0.32.0 and depend on
+   `@jitl/quickjs-ffi-types` (0.32.0, MIT).
 
    The VRM package also installs these thirteen transitive packages, all at
    version 3.5.5 under the MIT licence (copyright 2019-2026 pixiv Inc.):
@@ -442,8 +447,8 @@ you will read is comments explaining each one. Here is what that is.
 
    The PSD writer also installs `base64-js` (MIT) and `pako` (MIT/Zlib).
 
-   The server imports the glTF validator and PSD writer at startup; the VRM packages provide
-   the browser's avatar runtime. Both launchers fetch missing direct packages.
+   The server imports the glTF validator and PSD writer at startup. The VRM packages provide
+   the browser's avatar runtime. Older Windows launchers may miss new dependencies.
    After updating an older copy, run `npm.cmd ci --omit=dev --ignore-scripts` in the Studio
    folder to reconcile the complete dependency graph with `package-lock.json`.
 3. **Finds your ComfyUI.** It looks in your home folder, Documents, Desktop, and

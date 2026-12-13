@@ -231,21 +231,28 @@ ok("the pin note speaks only about Studio's own engine on another tag",
     && comfyPinNote({ complete: false, comfy: "v0.1.0" }) === null);
 ok("setup.mjs reads the engine folder's own marker for it", /comfyPinNote\(engineMark\)/.test(readFileSync(path.join(ROOT, "scripts", "setup.mjs"), "utf8")));
 {
-  /* The whole of setup.mjs --json on a Studio-owned engine from before the pin.
-   * The saved python, card and torch are what a finished install recorded, so
-   * nothing is detected or imported: only the marker is read. */
+  // The chooser revalidates even a saved engine. Give it a real interpreter
+  // and a local torch fixture so the test reaches the version warning.
   const rig = path.join(tmp, "old-engine");
   const py = process.platform === "win32" ? path.join(rig, "venv", "Scripts", "python.exe") : path.join(rig, "venv", "bin", "python");
   mkdirSync(path.join(rig, "ComfyUI"), { recursive: true });
-  mkdirSync(path.dirname(py), { recursive: true });
   writeFileSync(path.join(rig, "ComfyUI", "main.py"), "");
-  writeFileSync(py, "");
+  const env = { ...process.env };
+  delete env.PYTHONHOME;
+  delete env.PYTHONPATH;
+  const python = [env.AIPLAY_TEST_PYTHON, env.PYTHON, "python3", "python"].filter(Boolean).find(command =>
+    spawnSync(command, ["-I", "-c", "import venv"], { env, windowsHide: true, timeout: 8000 }).status === 0);
+  if (!python) throw new Error("The installer test needs Python 3 with venv. Set AIPLAY_TEST_PYTHON.");
+  execFileSync(python, ["-I", "-m", "venv", "--without-pip", path.join(rig, "venv")],
+    { env, windowsHide: true, timeout: 30_000 });
+  writeFileSync(path.join(rig, "ComfyUI", "torch.py"),
+    "class version:\n    cuda = '13.0'\n__version__ = '2.13.0+cu130'\n");
   writeFileSync(path.join(rig, ".aiplay-engine.json"), JSON.stringify({ backend: "nvidia", complete: true, comfy: "v0.35.0" }));
   const data = path.join(tmp, "pin-appdata");
   mkdirSync(data, { recursive: true });
   writeFileSync(path.join(data, "settings.json"), JSON.stringify({ rig, python: py, torchBackend: "cuda", torchVersion: "2.13.0+cu130",
     gpu: { vendor: "nvidia", name: "Test card", totalMb: 16376, source: "test" }, launchFlagsSync: false, engineInstall: { backend: "nvidia", comfy: "v0.35.0" } }));
-  const r = spawnSync(process.execPath, [path.join(ROOT, "scripts", "setup.mjs"), "--json"], { encoding: "utf8", env: { ...process.env, AIPLAY_APPDATA: data, AIPLAY_RIG: "" }, timeout: 30_000 });
+  const r = spawnSync(process.execPath, [path.join(ROOT, "scripts", "setup.mjs"), "--json"], { encoding: "utf8", env: { ...env, AIPLAY_APPDATA: data, AIPLAY_RIG: "" }, timeout: 30_000 });
   const report = JSON.parse(r.stdout.trim().split(/\r?\n/).pop() || "{}");
   ok("setup.mjs --json warns about a Studio-owned engine on another ComfyUI, and reports both tags",
     report.ok && report.notes.some((n) => /is v0\.35\.0, but this version of Studio is tested with v0\.36\.0/.test(n))
