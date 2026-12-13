@@ -215,6 +215,7 @@ node --test server/vfx/audio-preview-routes_test.js || exit 1
 node --test server/music-plan_test.js server/music-plan-ui_test.js || exit 1
 # The DAW's store maths (meter maps, bar-derived timeline, the dirty-region
 # hashes), its route surface, and the daw_* declared-and-dropped guard.
+node --test server/project-create_test.js || exit 1
 node server/daw/store_test.js || exit 1
 node server/daw/routes_test.js || exit 1
 node server/daw/cache_test.js || exit 1

@@ -60,6 +60,7 @@
 import { readFileSync } from "node:fs";
 import { readFile, writeFile, mkdir, readdir, rm, mkdtemp, lstat } from "node:fs/promises";
 import { renameAtomic } from "../fs-atomic.js";
+import { createUniqueProject } from "../project-create.js";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { randomUUID, createHash } from "node:crypto";
@@ -712,11 +713,7 @@ export async function updateProject(slug, fn) {
 }
 
 export async function createProject(name, opts = {}) {
-  const doc = blankProject(name, opts);
-  let slug = doc.slug, n = 2;
-  while (await readProject(slug)) slug = `${doc.slug}-${n++}`;
-  doc.slug = slug;
-  return enqueue(slug, () => writeDoc(slug, doc));
+  return createUniqueProject(DAW_DIR(), blankProject(name, opts), enqueue, writeDoc);
 }
 
 /** Prepare assets within the project volume. The directory rename is the only

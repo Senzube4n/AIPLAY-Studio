@@ -23,6 +23,7 @@ import { readFile, writeFile, rename, mkdir, readdir, stat, rm } from "node:fs/p
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { config } from "../config.js";
+import { createUniqueProject } from "../project-create.js";
 import { assetReferenceImages } from "./references.js";
 
 export const MV_DIR = () => path.join(config.outputDir, "mv");
@@ -271,12 +272,7 @@ export async function updateProject(slug, fn) {
 export async function createProject(title, kind = "mv", { brief = null } = {}) {
   const doc = blankProject(title, kind);
   if (brief && doc.brief) Object.assign(doc.brief, brief);
-  // Two projects called "Neon" must not become one folder. The suffix is only
-  // added on a real collision so the common case stays readable.
-  let slug = doc.slug, n = 2;
-  while (await readProject(slug)) slug = `${doc.slug}-${n++}`;
-  doc.slug = slug;
-  return enqueue(slug, () => writeDoc(slug, doc));
+  return createUniqueProject(MV_DIR(), doc, enqueue, writeDoc);
 }
 
 export async function deleteProject(slug) {
