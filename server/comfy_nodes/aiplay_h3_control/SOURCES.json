@@ -8,8 +8,8 @@
       "file": "depth_dpt.py",
       "upstreamPath": "src/custom_controlnet_aux/depth_anything_v2/dpt.py",
       "upstreamSha256": "242c14384069b49370dc982c81b6c410dae95c514cd2ccedba97f1042c227247",
-      "sha256": "eefb178b7622fbf970f260cf0e1d5cc86a4691715141ec9117d8a7e8f1ef5d89",
-      "bytes": 7656,
+      "sha256": "7fecca1bdebe028ee39d57ef6d8b31cba33b5fe307fa2d51f48ca0689f53bc55",
+      "bytes": 7649,
       "changes": [
         "Canonical LF line endings for shipped source",
         "Flattened package-relative imports",

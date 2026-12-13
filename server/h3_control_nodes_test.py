@@ -215,7 +215,9 @@ class LookupAndImportTests(unittest.TestCase):
         torch.nn.Module.__init__(model)
         model.register_parameter("fixture", torch.nn.Parameter(torch.zeros(1)))
         bgr = np.zeros((64, 96, 3), dtype=np.uint8); bgr[..., 2] = 255
-        tensor, original = model.image2tensor(bgr)
+        # A CPU-only test host must also catch a return to auto-selecting CUDA.
+        with mock.patch.object(torch.cuda, "is_available", side_effect=AssertionError("use the model device")):
+            tensor, original = model.image2tensor(bgr)
         self.assertEqual(original, (64, 96))
         self.assertEqual(str(tensor.device), "cpu")
         self.assertEqual(tensor.shape[1], 3)
