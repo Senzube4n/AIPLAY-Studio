@@ -68,6 +68,7 @@ const declaration = (name) => {
   return source.slice(start, end + 1);
 };
 const functions = ["captureSession", "sessionCurrent", "noteEditBusy", "beginEdit", "finishEdit",
+  "reserveRecording", "recordingTarget", "paintRecording", "releaseRecording", "recordingFailed", "checkRecording",
   "capturePointer", "releasePointer", "pushUndo", "undoOnce", "redoOnce", "replayHistory",
   "duplicateSelection", "deleteSelection", "splitSelection", "quantizeSelection", "act", "commitVel",
   "VelLine", "VelDraw", "VelNode", "VelNumber", "velChanges", "cancelNoteGesture", "selectTrack"];
@@ -99,7 +100,8 @@ async function editor(label) {
   const ui = { hit: null, captures: new Set(), released: [], arrCaptures: new Set(), arrReleased: [] }, nodes = new Map();
   const $ = (id) => {
     if (!nodes.has(id)) nodes.set(id, { value: "100", checked: false,
-      selectedOptions: [{ textContent: "1/8" }], classList: { add() {}, remove() {} } });
+      selectedOptions: [{ textContent: "1/8" }], classList: { add() {}, remove() {}, toggle() {} },
+      setAttribute(key, value) { this[key] = value; }, getAttribute(key) { return this[key]; } });
     return nodes.get(id);
   };
   const allNotes = () => S.proj.tracks.find((t) => t.id === S.trackId)?.clips.flatMap((c) =>
@@ -120,7 +122,8 @@ async function editor(label) {
     KEYS_W: 44, VEL_H: 64, RULER_H: 26, ROWS: Array.from({ length: 128 }, (_, i) => 127 - i),
     velTop: () => 100, hitNote: () => ui.hit, hitVel: () => ui.hit?.note,
     pitchAtY: () => 72, selNotes: allNotes,
-    MIDI: { on: false, notes: [], open: new Map() }, initMidi: async () => true,
+    REC: { active: null }, MIDI: { active: null, on: false, notes: [], open: new Map() }, initMidi: async () => true,
+    binding: () => "F9",
     api: async (body) => { calls.push(body); return post(body); },
     refreshDoc: async () => { const reply = await read(S.slug); S.proj = reply.project; S.timeline = reply.timeline; return true; },
     targetNotes: () => allNotes().filter(({ n }) => S.sel.has(n.id)),
@@ -178,7 +181,8 @@ async function issueNoteEdit(e, kind) {
   if (kind === "velocity") return ctx.commitVel(ctx.VelNumber("set", 63), "velocity");
   if (["duplicate", "delete", "split"].includes(kind)) return ctx[`${kind}Selection`]();
   if (kind === "MIDI") {
-    ctx.MIDI.on = true;
+    await ctx.midiRecordClick();
+    assert.equal(ctx.MIDI.on, true);
     ctx.MIDI.notes = [{ bar: 1, beat: 2, tick: 0, pitch: 75, vel: 66, dur_ticks: 480 }];
     return ctx.midiRecordClick();
   }
@@ -366,6 +370,7 @@ try {
     await e.context.arrPointerUp(clipPointer());
     e.hit(null); e.S.mode = "draw"; await e.context.notePointerDown(pointer());
     e.hit(a.note.id); e.S.mode = "erase"; await e.context.notePointerDown(pointer());
+    e.context.MIDI.active = { session: e.context.captureSession(), project: e.S.proj.id, track: e.S.trackId, phase: "recording" };
     e.context.MIDI.on = true;
     e.context.MIDI.notes = [{ bar: 1, beat: 2, tick: 0, pitch: 75, vel: 66, dur_ticks: 480 }];
     await e.context.midiRecordClick();

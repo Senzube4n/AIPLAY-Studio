@@ -91,6 +91,7 @@
       <button id="playBtn" class="d-btn d-play" title="play / stop">▶</button>
       <button id="stopBtn" class="d-btn" title="stop and return to the start">■</button>
       <button id="recBtn" class="d-btn" title="record onto the armed track from the current position">●</button>
+      <button id="recDiscard" class="d-btn d-sm" hidden>Discard take</button>
       <button id="loopBtn" class="d-btn d-on" title="loop the project">⟲</button>
       <label class="d-sr"><input type="checkbox" id="loopChk" checked> loop</label>
     </span>
@@ -151,7 +152,8 @@
       <input type="file" id="impFile" accept="audio/*,.wav,.flac,.mp3,.m4a,.ogg" hidden>
       <button id="calOpen" class="d-btn d-sm" title="latency calibration wizard">latency…</button>
       <select id="midiDev" class="d-sel" title="WebMIDI input"><option value="">no MIDI</option></select>
-      <button id="midiRecBtn" class="d-btn d-sm" title="while ON and the transport plays, MIDI notes land on the selected track">MIDI</button>
+      <button id="midiRecBtn" class="d-btn d-sm" title="Record MIDI to the track selected at the start.">MIDI</button>
+      <button id="midiDiscard" class="d-btn d-sm" hidden>Discard MIDI</button>
       <label title="snap recorded MIDI to the grid (off by default — the honest default)">
         <input type="checkbox" id="midiQuant"> q</label>
     </span>

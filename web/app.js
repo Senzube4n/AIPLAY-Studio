@@ -1007,6 +1007,7 @@ async function chooseMusicModel(value) {
   if (c.engine === "minimax-music3" && state.apiMode) {
     state.apiMode.enabled = !!c.api;
     if (c.api) state.apiMode.provider = c.api;
+    applyApiConstraints();
   }
   if (c.engine === "yue2-gguf") selectGgufPrecision(c.precision);
   repaint();
@@ -1163,7 +1164,7 @@ function musicEnginePaint() {
      * STARTING… — caught in review before it shipped. The painter may add a
      * reason to disable; it may not remove one it does not own. */
     /* RunPod GPU mode (state.remoteOnly): the queue renders on the Pod. */
-    create.disabled = noPath || (eng.runtime === "audiocpp" ? !nativeReady
+    create.disabled = !!state.musicSubmitting || noPath || (eng.runtime === "audiocpp" ? !nativeReady
       : eng.runtime === "python" && typeof eng.ready === "boolean" ? !eng.ready
       : !state.engineReady && !state.remoteOnly);
     create.title = pythonNotReady ? warn?.textContent || "The separate Python kit needs setup."
@@ -1195,6 +1196,7 @@ function musicEnginePaint() {
   if (tagRow) tagRow.hidden = !eng.sectionTags;
   const aref = $("arefField");
   if (aref) aref.hidden = !eng.audioReference;
+  if (typeof paintMusicSubmission === "function") paintMusicSubmission();
   const musicInput = $("musicInputField");
   if (musicInput) musicInput.hidden = !eng.audioReference;
   /* The bar stays for Simple and Song; only Instrumental needs the engine's
@@ -2711,6 +2713,8 @@ audio.addEventListener("timeupdate", () => {
 /* ── generation ───────────────────────────────────────── */
 function currentSpec(preview, mixSeed) {
   const instrumental = state.mode === "instrumental";
+  const ref = activeMusicReference();
+  if (ref?.pending) throw new Error("Wait for the audio reference to finish encoding or remove it.");
   if (yueEngine() && $("yAbcUse")?.checked) {
     if (!$("yAbc")?.value.trim()) throw new Error("Add an ABC score or turn off ‘Use this score’.");
     if ($("yCot")?.value === "off") throw new Error("A supplied score needs chain of thought full or melody.");
@@ -2774,8 +2778,8 @@ function currentSpec(preview, mixSeed) {
     /* Audio reference, when one has been encoded. The slider IS the denoise
      * value — left keeps more of the reference, right keeps less — so there is
      * no inversion to get wrong, and the words under it say what each end does. */
-    audioRef: state.audioRef?.latent,
-    audioRefDenoise: state.audioRef ? +$("arefStrength").value / 100 : undefined,
+    audioRef: ref?.latent,
+    audioRefDenoise: ref?.latent ? +$("arefStrength").value / 100 : undefined,
     preview,
     /* YuE2's own parameters (protocol.py SongRequest): the chain-of-thought
      * mode, an optional guidance scale (empty = the model's default), and the
@@ -2783,6 +2787,11 @@ function currentSpec(preview, mixSeed) {
      * the MiniMax path ignores them, and the server validates each one. */
     ...yueSpec(),
   };
+}
+
+function activeMusicReference() {
+  return state.musicEngines?.[state.musicEngine]?.audioReference && !state.apiMode?.enabled
+    ? state.audioRef : null;
 }
 
 /* THE PLANNER DIAL, ONLY WHILE A SCORE IS BEING PLANNED. On the GGUF and
@@ -3493,22 +3502,31 @@ function arefBand(d) {
   return AREF_BANDS.find(([hi]) => d < hi) || AREF_BANDS[AREF_BANDS.length - 1];
 }
 function paintAref() {
-  const on = !!state.audioRef;
-  $("arefTune").hidden = !on;
-  $("arefClear").hidden = !on;
-  if (!on) { $("arefState").textContent = "off"; return; }
+  const ref = state.audioRef;
+  const hosted = !!state.apiMode?.enabled;
+  $("arefTune").hidden = hosted || !ref?.latent;
+  $("arefClear").hidden = hosted || !ref;
+  if (!ref) $("arefFile").value = "";
+  paintMusicSubmission();
+  if (hosted) { $("arefState").textContent = "unavailable on hosted models"; return; }
+  if (!ref) { $("arefState").textContent = "off"; return; }
+  if (ref.pending) { $("arefState").textContent = "encoding…"; return; }
   const d = +$("arefStrength").value / 100;
   const [, name, note] = arefBand(d);
   $("arefStrengthV").textContent = name;
   $("arefStrengthNote").textContent = note;
-  $("arefState").textContent = `${state.audioRef.name} · ${name}`;
+  $("arefState").textContent = `${ref.name} · ${name}`;
 }
 $("arefStrength").oninput = paintAref;
-$("arefClear").onclick = () => { state.audioRef = null; $("arefFile").value = ""; paintAref(); };
+$("arefClear").onclick = () => { state.audioRef = null; paintAref(); };
 $("arefFile").onchange = async () => {
   const f = $("arefFile").files?.[0];
   if (!f) return;
-  $("arefState").textContent = "encoding…";
+  // The pending object owns this upload. Clearing or replacing it also
+  // invalidates any late response, even for two files with the same name.
+  const pending = { name: f.name, pending: true };
+  state.audioRef = pending;
+  paintAref();
   try {
     // Raw bytes, not a data URI: a lossless master is tens of megabytes and
     // base64 would inflate it by a third for nothing.
@@ -3516,7 +3534,10 @@ $("arefFile").onchange = async () => {
       method: "POST", headers: { "Content-Type": "application/octet-stream" }, body: f,
     });
     const j = await r.json();
-    if (j.error) { $("arefState").textContent = "off"; alert(j.error); return; }
+    if (state.audioRef !== pending) return;
+    if (!r.ok || j?.error || typeof j?.latent !== "string" || !/^[\w.-]+\.latent$/.test(j.latent)) {
+      throw new Error(j?.error || "Could not encode the audio reference.");
+    }
     state.audioRef = { latent: j.latent, name: f.name, seconds: j.seconds };
     // A reference the autoencoder reconstructs badly will produce a bad song
     // for a reason nobody could guess from the result. Say it now instead.
@@ -3526,12 +3547,49 @@ $("arefFile").onchange = async () => {
     }
     paintAref();
   } catch (err) {
-    $("arefState").textContent = "off";
+    if (state.audioRef !== pending) return;
+    state.audioRef = null;
+    paintAref();
     alert(String(err.message || err));
   }
 };
 
+function paintMusicSubmission() {
+  const ref = activeMusicReference();
+  const parts = ref ? [`${ref.pending ? "Encoding" : "Reference"} · ${ref.name}`] : [];
+  const batch = state.musicSubmission;
+  const details = batch && (batch.count > 1 || batch.rows.some(r => r.status === "unconfirmed"));
+  if (details) {
+    parts.push("Last run");
+    const count = status => batch.rows.filter(r => r.status === status).length;
+    for (const status of ["accepted", "rejected", "unconfirmed"]) {
+      if (count(status) || status === "accepted") parts.push(`${count(status)} ${status}`);
+    }
+    if (batch.count > batch.rows.length) parts.push(`${batch.count - batch.rows.length} unsent`);
+    if (count("unconfirmed")) parts.push("Check Jobs before submitting again.");
+  }
+  const note = $("musicSubmission"), text = parts.join(" · ");
+  if (note.textContent !== text) note.textContent = text;
+  $("musicTakeDetails").hidden = !details;
+}
+
+$("musicTakeDetails").onclick = () => {
+  const batch = state.musicSubmission;
+  if (!batch) return;
+  // Only reconcile by the id returned by the server, never by title or seed.
+  const snap = state.lastSnap || state.lastStatus || {};
+  const jobs = [snap.current, ...(snap.queue || []), ...(snap.history || [])];
+  const lines = batch.rows.map(({ status, id, seed }, i) => {
+    const job = id && jobs.find(j => j?.id === id);
+    return [`Take ${i + 1}`, job?.state || status, id && `job ${id}`, `seed ${seed}`].filter(Boolean).join(" · ");
+  });
+  if (batch.reference) lines.unshift(`Reference · ${batch.reference}`);
+  if (batch.count > batch.rows.length) lines.push(`${batch.count - batch.rows.length} unsent`);
+  appAlert(lines.join("\n"), { title: batch.title });
+};
+
 async function generate(preview, mixSeed) {
+  if (state.musicSubmitting) return;
   /* 🎲 RANDOM MEANS RANDOM ON EVERY CREATE.
    *
    * The button used to set ONE seed when pressed, and Create reused it until
@@ -3560,69 +3618,95 @@ async function generate(preview, mixSeed) {
   }
   if (!spec.caption.trim()) { $("caption").focus(); return; }
   if (spec.engine !== "yue2-gguf") spec.reusesConditioning = reusesConditioning(spec);
+  const n = preview || mixSeed != null ? 1 : musicTakeCount(state.takes);
+  const batch = { title: spec.title, count: n, rows: [], reference: spec.audioRef && state.audioRef?.name };
+  state.musicSubmitting = true;
   $("btnCreate").disabled = $("btnPreview").disabled = true;
   try {
-    // Queue N takes, each with its own seed so they are different performances
-    // rather than different mixes of one. A preview is always a single take.
-    const n = preview || mixSeed != null ? 1 : (state.takes || 1);
-    const r = await fetch("/api/generate", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(spec),
-    });
-    let j = await r.json();
-    /* PAID ONLY ON A YES. With the hosted engine on, the server refuses a song
-     * until this press says it may bill (server/cloud-switch.js); the question
-     * is the server's sentence, and the takes below ride on the same yes. */
+    let result = await submitMusicTake(spec);
+    const j = result.reply;
+    // The only safe second POST for a take follows an explicit refusal to bill.
     let paidOk = false;
-    if (j.reason === "confirm-spend" && typeof confirmPaidRun === "function") {
-      if (!(await confirmPaidRun(j, { takes: n }))) return;
-      paidOk = true;
-      j = await (await fetch("/api/generate", {
-        method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ...spec, confirmSpend: true }),
-      })).json();
+    if (result.canConfirm && !spec.audioRef) {
+      if (j.reason === "confirm-spend" && typeof confirmPaidRun === "function") {
+        if (!(await confirmPaidRun(j, { takes: n }))) return;
+        paidOk = true;
+        result = await submitMusicTake({ ...spec, confirmSpend: true });
+      }
     }
-    /* Said under Create in the server's own words, with Fix where there is one
-     * (web/receipt.js); the model window or an alert where that file is absent. */
-    /* A refusal that names a setup (a cover's stem split with no stems python)
-     * offers it, as every door's refusal does; the receipt still says why. */
-    if (j.error && j.setup && typeof offerSetup === "function") offerSetup(j.setup, j.error);
-    if (j.error) { if (typeof globalThis.aiplayStartFailed === "function") globalThis.aiplayStartFailed("ctaNote", j); else failSay(j); return; }
-    else state.lastSpec = { ...spec };
-    // A start that went through (Create or Preview) clears the last "Couldn't start".
-    if (typeof globalThis.aiplayStartOk === "function") globalThis.aiplayStartOk("ctaNote");
-
-    for (let i = 1; i < n; i++) {
-      await fetch("/api/generate", {
-        method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          ...spec,
-          seed: Math.floor(Math.random() * 4294967296),
-          title: `${spec.title} · take ${i + 1}`,
-          ...(paidOk ? { confirmSpend: true } : {}),
-        }),
-      }).catch(() => {});
+    for (let i = 0; i < n; i++) {
+      const seed = i ? Math.floor(Math.random() * 4294967296) : spec.seed;
+      if (i) result = await submitMusicTake({
+        ...spec, seed, title: `${spec.title} · take ${i + 1}`,
+        ...(spec.reusesConditioning ? { reusesConditioning: false } : {}),
+        ...(paidOk ? { confirmSpend: true } : {}),
+      });
+      const { id, reply } = result;
+      const status = id && batch.rows.some(r => r.id === id) ? "unconfirmed" : result.status;
+      batch.rows.push({ seed, status, id: status === "accepted" ? id : null });
+      if (status !== "accepted") {
+        // Even a lost response may represent a billed job. Never replay it
+        // or continue to submit other takes after the first failed receipt.
+        if (status === "unconfirmed") break;
+        const reason = spec.audioRef && reply.reason === "confirm-spend"
+          ? "The hosted engine cannot use this audio reference." : reply.error;
+        const failure = { ...reply, error: n > 1 ? `Take ${i + 1} · ${reason}` : reason };
+        if (reply.setup && typeof offerSetup === "function") offerSetup(reply.setup, reason);
+        if (typeof globalThis.aiplayStartFailed === "function") globalThis.aiplayStartFailed("ctaNote", failure);
+        else failSay(failure);
+        break;
+      }
+      if (!i) {
+        state.lastSpec = { ...spec };
+        if (typeof globalThis.aiplayStartOk === "function") globalThis.aiplayStartOk("ctaNote");
+      }
     }
   } finally {
+    if (batch.rows.length) state.musicSubmission = batch;
+    if (typeof paintMusicSubmission === "function") paintMusicSubmission();
     setTimeout(() => {
+      state.musicSubmitting = false;
       const eng = (state.musicEngines || {})[state.musicEngine];
-      $("btnCreate").disabled = $("btnPreview").disabled = eng?.runtime === "audiocpp" ? !nativeMusicReady(eng)
+      $("btnCreate").disabled = $("btnPreview").disabled = eng?.renderPath === false || (eng?.runtime === "audiocpp" ? !nativeMusicReady(eng)
         : eng?.runtime === "python" && typeof eng.ready === "boolean" ? !eng.ready
-        : !state.engineReady && !state.remoteOnly;
+        : !state.engineReady && !state.remoteOnly);
     }, 400);
   }
+}
+
+async function submitMusicTake(spec) {
+  let response, reply;
+  try {
+    response = await fetch("/api/generate", {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(spec),
+    });
+    reply = await response.json();
+  } catch { /* A missing receipt is ambiguous, including a truncated success. */ }
+  const code = response?.status;
+  if (!reply?.job && ((code >= 400 && code < 500 && code !== 408) || (response?.ok && reply?.error))) {
+    return { status: "rejected", canConfirm: code === 409,
+      reply: reply?.error ? reply : { error: `Request refused (HTTP ${code}).` } };
+  }
+  const id = reply?.job?.id;
+  if (response && response.ok !== false && !reply?.error && !reply?.reason && typeof id === "string" && id.trim()) {
+    return { status: "accepted", id };
+  }
+  return { status: "unconfirmed" };
+}
+
+function musicTakeCount(value) {
+  return [1, 2, 3, 4, 8].find(n => value === n || value === String(n)) ?? 1;
 }
 /* Takes per generation. Each is a separate queued run — the AR stage is fixed at
  * batch 2 (conditional + unconditional) and cannot render two performances at
  * once, so this costs time rather than VRAM. */
-state.takes = Number(localStorage.getItem("aiplayTakes")) || 1;
-for (const b of document.querySelectorAll("[data-n]")) {
+state.takes = musicTakeCount(localStorage.getItem("aiplayTakes"));
+for (const b of document.querySelectorAll(".howmany [data-n]")) {
   b.classList.toggle("on", +b.dataset.n === state.takes);
   b.onclick = () => {
-    state.takes = +b.dataset.n;
+    state.takes = musicTakeCount(+b.dataset.n);
     localStorage.setItem("aiplayTakes", String(state.takes));
-    for (const o of document.querySelectorAll("[data-n]")) o.classList.toggle("on", o === b);
+    for (const o of document.querySelectorAll(".howmany [data-n]")) o.classList.toggle("on", o === b);
     fetch("/api/status").then((r) => r.json()).then(applyStatus).catch(() => {});
   };
 }
@@ -20681,12 +20765,7 @@ function applyApiConstraints() {
   f.classList.toggle("disabled", on);
   for (const el of f.querySelectorAll("input, button, select")) el.disabled = on;
   if (on) f.open = false;
-  const note = $("arefState");
-  if (note) {
-    note.textContent = on
-      ? "unavailable with the hosted engine on: it takes text only"
-      : (state.aref?.name ? "on" : "off");
-  }
+  paintAref();
 }
 
 async function apiPost(body) {
@@ -22314,7 +22393,7 @@ function applyStatus(s) {
   /* RunPod GPU mode: no local engine to wait for; the queue renders on the Pod. */
   state.remoteOnly = !!s.config?.remoteOnly;
   state.musicComputer = s.config?.musicComputer || null;
-  $("btnCreate").disabled = $("btnPreview").disabled = !s.engine.ready && !state.remoteOnly;
+  $("btnCreate").disabled = $("btnPreview").disabled = !!state.musicSubmitting || (!s.engine.ready && !state.remoteOnly);
 
   const b = s.engine.backend;
   const warn = $("engineWarn");

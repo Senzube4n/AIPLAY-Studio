@@ -97,6 +97,7 @@ const TRK_COLOURS = 5;           // --d-trk-0 … --d-trk-4 in daw.css
 const S = {
   slug: null,
   projectEpoch: 0, docRead: 0, renderRequest: 0,
+  recording: false, projectChanging: false,
   proj: null,
   timeline: [],                  // server-derived bar rows
   totalSeconds: 0,
@@ -219,6 +220,10 @@ function offerRefusalSetup(j) {
 }
 
 async function api(body) {
+  if (body.action === "remove_track" && [REC.active, MIDI.active].some(rec =>
+    rec && rec.session.slug === body.slug && rec.track === body.track)) {
+    throw new Error("Finish recording before removing this track.");
+  }
   const r = await fetch("/api/daw", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -227,7 +232,7 @@ async function api(body) {
   const j = await r.json();
   if (j.error) {
     if (typeof offerRefusalSetup === "function") offerRefusalSetup(j);
-    throw new Error(j.error);
+    throw Object.assign(new Error(j.error), { rejected: r.status >= 400 && r.status < 500 });
   }
   return j;
 }
@@ -479,8 +484,8 @@ const barFloatNow = () => barFloatOfQ(secondsToQ(projTime()));
  * DAWs' full key charts. */
 
 const KM_ACTIONS = {
-  play_stop:  { label: "Play / stop",            run: () => play() },
-  stop:       { label: "Stop to start",          run: () => { stop(); setPlayhead(0); } },
+  play_stop:  { label: "Play / stop",            run: () => toggleTransport() },
+  stop:       { label: "Stop to start",          run: () => stopTransport() },
   record:     { label: "Record",                 run: () => (REC.active ? stopRecording() : startRecording()) },
   loop:       { label: "Loop on/off",            run: () => toggleLoop() },
   duplicate:  { label: "Duplicate selection",    run: () => duplicateSelection() },
@@ -631,6 +636,7 @@ document.addEventListener("keydown", (e) => {
   for (const [act, key] of Object.entries(map)) {
     if (key === combo) {
       e.preventDefault();
+      if (act === "record" && e.repeat) return;
       try { KM_ACTIONS[act].run(); } catch (err) { status(err.message); }
       return;
     }
@@ -5479,12 +5485,14 @@ function schedulerTick() {
   if (!S.loop && now - S.anchor > len) stop();
 }
 
-async function play(anchorAt) {
+async function play(anchorAt, recording) {
   $("dawReturnStems")?.querySelectorAll("audio").forEach((audio) => audio.pause());
   if (S.playing) return stop();
   const ctx = audioCtx();
   await ctx.resume();
+  if (recording && (REC.active !== recording || recording.phase !== "recording")) return;
   if (!S.buffers.size) await renderAndSwap();
+  if (recording && (REC.active !== recording || recording.phase !== "recording")) return;
   S.playing = true;
   const { a, b } = loopSecs();
   const from = (S.at || 0) >= a && (S.at || 0) < b ? (S.at || 0) : a;
@@ -5559,8 +5567,8 @@ function toggleLoop() {
   paintAhead();
   status(`loop ${c.checked ? "on" : "off"}`);
 }
-$("playBtn").addEventListener("click", () => play());
-$("stopBtn").addEventListener("click", () => { stop(); setPlayhead(0); });
+$("playBtn").addEventListener("click", toggleTransport);
+$("stopBtn").addEventListener("click", stopTransport);
 $("loopBtn").addEventListener("click", toggleLoop);
 $("clickChk").addEventListener("change", () => {
   if (!S.playing) return;
@@ -7051,6 +7059,8 @@ function parseForm(text) {
 $("arrBtn").addEventListener("click", () => { $("arrBody").innerHTML = ""; $("arrDlg").showModal(); });
 $("arrClose").addEventListener("click", () => $("arrDlg").close());
 $("arrRun").addEventListener("click", async () => {
+  if (S.recording || S.projectChanging) return status("Finish the current operation first.");
+  S.projectChanging = true;
   $("arrRun").disabled = true;
   status("arranging…");
   const t0 = performance.now();
@@ -7077,7 +7087,7 @@ $("arrRun").addEventListener("click", async () => {
   } catch (err) {
     status(`arrange failed: ${err.message}`);
     $("arrBody").innerHTML = `<p>${esc(err.message)}</p>`;
-  } finally { $("arrRun").disabled = false; }
+  } finally { S.projectChanging = false; $("arrRun").disabled = false; }
 });
 
 /* ── [DAWREC] P0-4 grown up: the calibration WIZARD ───────────────────── */
@@ -7182,6 +7192,109 @@ $("calStore").addEventListener("click", async () => {
  */
 
 const REC = { active: null, workletReady: null };
+const MIDI = { access: null, active: null, notes: [], open: new Map(), on: false };
+
+// Own the destination before asking the browser for permission. A selection
+// change is fine. Reusing the same slug for a replacement project is not.
+function reserveRecording(owner, track) {
+  if (!S.slug || !S.proj || !track) { status("Choose a recording track first."); return null; }
+  if (owner.active || S.projectChanging || noteEditBusy()) { status("Finish the current operation first."); return null; }
+  const rec = { session: captureSession(), project: S.proj.id, track: track.id, name: track.name, phase: "starting" };
+  owner.active = rec;
+  paintRecording();
+  return rec;
+}
+
+function recordingTarget(rec) {
+  return sessionCurrent(rec.session) && S.proj?.id === rec.project && S.proj?.tracks.some(t => t.id === rec.track);
+}
+
+function paintRecording() {
+  S.recording = !!(REC.active || MIDI.active);
+  for (const id of ["projSel", "newProj", "delProj", "arrBtn", "retryProjects"]) $(id).disabled = S.recording;
+  $("recDev").disabled = $("cntIn").disabled = !!REC.active;
+  $("midiDev").disabled = !!MIDI.active;
+  for (const [rec, button, discard, idle] of [
+    [REC.active, $("recBtn"), $("recDiscard"), "●"],
+    [MIDI.active, $("midiRecBtn"), $("midiDiscard"), "MIDI"],
+  ]) {
+    const phase = rec?.phase;
+    const failed = phase === "retry" || phase === "unknown";
+    discard.hidden = !failed;
+    button.disabled = phase === "saving";
+    button.textContent = phase === "starting" ? "Cancel" : phase === "saving" ? "Saving…"
+      : phase === "unknown" ? "Check save" : phase === "retry" ? "Retry save" : idle;
+    button.classList.toggle("d-rec", phase === "recording");
+    const label = idle === "MIDI" ? "MIDI" : "microphone";
+    button.setAttribute("aria-label", rec
+      ? `${phase === "recording" ? "Stop" : button.textContent} ${label} · ${rec.name}`
+      : `Record ${label}`);
+    button.title = rec?.error || (rec ? button.getAttribute("aria-label") : idle === "MIDI"
+      ? "Record MIDI to the track selected at the start."
+      : `Record onto the armed track · ${binding("record")}`);
+  }
+}
+
+function releaseRecording(owner, rec) {
+  if (owner.active !== rec) return;
+  if (owner === MIDI) { MIDI.notes = []; MIDI.open.clear(); MIDI.on = false; }
+  owner.active = null;
+  paintRecording();
+}
+
+// A lost response might follow a successful write. Only a clear rejection
+// allows another submit. An acknowledged save is final even if refresh fails.
+function recordingFailed(rec, error, canRetry) {
+  rec.phase = canRetry ? "retry" : "unknown";
+  rec.error = error.message;
+  paintRecording();
+  if (sessionCurrent(rec.session)) status(canRetry
+    ? `Save failed. ${error.message}` : "Save unconfirmed. Check the track before discarding.");
+}
+
+async function checkRecording(rec) {
+  if (!sessionCurrent(rec.session)) return;
+  try {
+    if (await refreshDoc(rec.session)) status(`Check ${rec.name}. Discard clears only the pending recording.`);
+  } catch (error) { if (sessionCurrent(rec.session)) status(error.message); }
+}
+
+async function discardRecording(owner) {
+  const rec = owner.active;
+  if (!rec || !["retry", "unknown"].includes(rec.phase)) return;
+  if (!(await appConfirm(`Discard the pending recording for "${rec.name}"?\n\nSaved takes and notes will stay in the project.`))) return;
+  if (owner.active !== rec || !["retry", "unknown"].includes(rec.phase)) return;
+  rec.phase = "saving";
+  paintRecording();
+  if (owner === REC) await cancelMic(rec);
+  releaseRecording(owner, rec);
+  if (sessionCurrent(rec.session)) status("Pending recording discarded.");
+}
+
+function stopCapture() {
+  if (["starting", "recording"].includes(REC.active?.phase)) void stopRecording();
+  if (["starting", "recording"].includes(MIDI.active?.phase)) $("midiRecBtn").click();
+}
+
+function toggleTransport() {
+  if (!S.playing) return play();
+  stopCapture();
+  if (S.playing) stop();
+}
+
+function stopTransport() {
+  stopCapture();
+  stop();
+  setPlayhead(0);
+}
+
+$("recDiscard").addEventListener("click", () => discardRecording(REC));
+$("midiDiscard").addEventListener("click", () => discardRecording(MIDI));
+window.addEventListener("beforeunload", event => {
+  if (!S.recording) return;
+  event.preventDefault();
+  event.returnValue = true;
+});
 
 function deviceLabel() {
   const sel = $("recDev");
@@ -7219,132 +7332,185 @@ function ensureWorklet(ctx) {
       }
       registerProcessor("dawrec-cap", DawrecCap);`;
     const url = URL.createObjectURL(new Blob([src], { type: "application/javascript" }));
-    REC.workletReady = ctx.audioWorklet.addModule(url);
+    REC.workletReady = ctx.audioWorklet.addModule(url)
+      .catch(error => { REC.workletReady = null; throw error; })
+      .finally(() => URL.revokeObjectURL(url));
   }
   return REC.workletReady;
 }
 
+function closeMic(rec) {
+  if (rec.node) rec.node.port.onmessage = null;
+  try { rec.node?.disconnect(); } catch { /* already stopped */ }
+  try { rec.srcNode?.disconnect(); } catch { /* already stopped */ }
+  try { rec.clickSrc?.stop(); } catch { /* already stopped */ }
+  for (const track of rec.stream?.getTracks() || []) track.stop();
+  rec.stream = null;
+}
+
+async function cancelMic(rec) {
+  closeMic(rec);
+  const id = rec.recId;
+  rec.recId = null;
+  if (id) {
+    try { await api({ action: "record_stop", slug: rec.session.slug, rec_id: id, cancel: true }); }
+    catch { /* Nothing to save. The server may have restarted. */ }
+  }
+}
+
 async function startRecording() {
-  const track = S.proj.tracks.find((t) => t.armed);
-  if (!track) { status("arm a track first (the ● button on its head or strip)"); return; }
-  const ctx = audioCtx();
-  await ctx.resume();
-  await ensureWorklet(ctx);
-
-  status("asking for the microphone…");
-  const stream = await navigator.mediaDevices.getUserMedia({
-    audio: {
-      deviceId: $("recDev").value ? { exact: $("recDev").value } : undefined,
-      echoCancellation: false, noiseSuppression: false, autoGainControl: false,
-    },
-  });
-  await refreshDevices();
-  const device = stream.getAudioTracks()[0]?.label || deviceLabel();
-
-  const wasPlaying = S.playing;
-  const pos = wasPlaying ? qToPosFine(secondsToQ(projTime())) : { bar: 1, beat: 1, tick: 0 };
-  const countin = wasPlaying ? 0 : Number($("cntIn").value);
-
-  let j;
+  const track = S.proj?.tracks.find(t => t.armed);
+  if (!track) { status("Arm a track first."); return; }
+  const rec = reserveRecording(REC, track);
+  if (!rec) return;
+  const starting = () => REC.active === rec && recordingTarget(rec);
   try {
-    j = await api({ action: "record_start", slug: S.slug, track: track.id,
-                    bar: pos.bar, beat: pos.beat, tick: pos.tick,
-                    countin_bars: countin, device });
-  } catch (err) {
-    stream.getTracks().forEach((t) => t.stop());
-    status(err.message);
-    return;
+    const ctx = audioCtx();
+    await ctx.resume();
+    await ensureWorklet(ctx);
+    if (!starting()) return;
+    status("Asking for microphone access…");
+    rec.stream = await navigator.mediaDevices.getUserMedia({
+      audio: {
+        deviceId: $("recDev").value ? { exact: $("recDev").value } : undefined,
+        echoCancellation: false, noiseSuppression: false, autoGainControl: false,
+      },
+    });
+    if (!starting()) return;
+    await refreshDevices();
+    if (!starting()) return;
+    const input = rec.stream.getAudioTracks()[0];
+    const device = input?.label || deviceLabel();
+    input?.addEventListener?.("ended", () => {
+      if (REC.active === rec && ["starting", "recording"].includes(rec.phase)) void stopRecording();
+    }, { once: true });
+    const wasPlaying = S.playing;
+    const pos = wasPlaying ? qToPosFine(secondsToQ(projTime())) : { bar: 1, beat: 1, tick: 0 };
+    const countin = wasPlaying ? 0 : Number($("cntIn").value);
+    const j = await api({ action: "record_start", slug: rec.session.slug, track: rec.track,
+      ...pos, countin_bars: countin, device, sr: ctx.sampleRate });
+    rec.recId = j.rec_id;
+    if (!starting()) return;
+    if (!rec.recId || j.track !== rec.track) throw new Error("Recording track changed.");
+    let click;
+    if (!wasPlaying) {
+      try {
+        const response = await fetch(j.click_url);
+        if (!response.ok) throw new Error("Click unavailable");
+        click = await ctx.decodeAudioData(await response.arrayBuffer());
+      } catch { /* Recording without a click is still available. */ }
+      if (!starting()) return;
+      if (!S.buffers.size) await renderAndSwap();
+      if (!starting()) return;
+    }
+    if (wasPlaying !== S.playing) throw new Error("Transport changed. Start recording again.");
+    // Schedule after decoding, so a slow click response cannot consume the count-in.
+    const t0 = ctx.currentTime + (wasPlaying ? 0 : 0.25);
+    const anchorTime = t0 + j.countin_seconds;
+    const anchorFrame = Math.round(anchorTime * ctx.sampleRate);
+    rec.srcNode = ctx.createMediaStreamSource(rec.stream);
+    rec.node = new AudioWorkletNode(ctx, "dawrec-cap");
+    rec.srcNode.connect(rec.node);
+    if (click) {
+      rec.clickSrc = ctx.createBufferSource();
+      rec.clickSrc.buffer = click;
+      const gain = ctx.createGain(); gain.gain.value = 0.7;
+      rec.clickSrc.connect(gain).connect(ctx.destination);
+      rec.clickSrc.start(t0);
+    }
+    Object.assign(rec, { chunks: [], pending: [], pendingSamples: 0, samples: 0 });
+    rec.node.port.onmessage = e => {
+      if (REC.active !== rec || rec.phase !== "recording") return;
+      const { frame, data } = e.data;
+      if (frame + data.length <= anchorFrame) return;
+      const part = frame < anchorFrame ? data.subarray(anchorFrame - frame) : data;
+      // Match the server's 256 MiB take limit before queuing an unsavable chunk.
+      if ((rec.samples + part.length) * 4 > 256 * 1024 ** 2) { void stopRecording(); return; }
+      rec.samples += part.length;
+      rec.pending.push(part);
+      rec.pendingSamples += part.length;
+      if (rec.pendingSamples >= ctx.sampleRate / 2) flushChunk(rec);
+    };
+    rec.phase = "recording";
+    rec.startedTransport = !wasPlaying;
+    paintRecording();
+    if (!wasPlaying) await play(anchorTime - posSecs(pos.bar, pos.beat, pos.tick), rec);
+    if (starting() && rec.phase === "recording") {
+      status(`${countin ? "Count-in · " : ""}Recording ${track.name}${!wasPlaying && !click ? " without click" : ""}`);
+    }
+  } catch (error) {
+    if (REC.active === rec && sessionCurrent(rec.session)) status(`Recording failed. ${error.message}`);
+    if (rec.phase === "recording") rec.phase = "starting";
+  } finally {
+    if (rec.phase === "starting") {
+      releaseRecording(REC, rec);
+      await cancelMic(rec);
+    }
   }
+}
 
-  let clickSrc = null;
-  let anchorTime;
-  const posSec = posSecs(pos.bar, pos.beat, pos.tick);
-  if (wasPlaying) {
-    anchorTime = ctx.currentTime;
-  } else {
-    const t0 = ctx.currentTime + 0.25;
-    anchorTime = t0 + j.countin_seconds;
-    try {
-      const clickBytes = await (await fetch(j.click_url)).arrayBuffer();
-      const clickBuf = await ctx.decodeAudioData(clickBytes);
-      clickSrc = ctx.createBufferSource();
-      clickSrc.buffer = clickBuf;
-      const g = ctx.createGain(); g.gain.value = 0.7;
-      clickSrc.connect(g).connect(ctx.destination);
-      clickSrc.start(t0);
-    } catch { status("click bed unavailable: recording without it"); }
-    play(anchorTime - posSec);
-  }
-
-  const anchorFrame = Math.round(anchorTime * ctx.sampleRate);
-  const srcNode = ctx.createMediaStreamSource(stream);
-  const node = new AudioWorkletNode(ctx, "dawrec-cap");
-  srcNode.connect(node);
-
-  const rec = {
-    recId: j.rec_id, node, srcNode, stream, clickSrc,
-    trackId: track.id, seq: 0, pending: [], pendingSamples: 0, posts: [],
-    anchorFrame, offsetMs: j.offset_ms,
-  };
-  REC.active = rec;
-
-  node.port.onmessage = (e) => {
-    if (REC.active !== rec) return;
-    const { frame, data } = e.data;
-    if (frame + data.length <= anchorFrame) return;
-    const cut = Math.max(0, anchorFrame - frame);
-    const part = cut ? data.subarray(cut) : data;
-    rec.pending.push(part);
-    rec.pendingSamples += part.length;
-    if (rec.pendingSamples >= ctx.sampleRate / 2) flushChunk(rec);
-  };
-
-  $("recBtn").classList.add("d-rec");
-  status(countin
-    ? `count-in (${j.countin_seconds.toFixed(2)}s, ${countin} bar${countin > 1 ? "s" : ""}) → recording on ${track.name}`
-    + (j.offset_ms ? ` · latency −${j.offset_ms} ms` : " · no latency offset stored (run the wizard)")
-    : `recording on ${track.name} from ${pos.bar}.${pos.beat}.${pos.tick}`);
+async function sendChunk(rec, chunk) {
+  const retry = !!chunk.error;
+  try {
+    const response = await fetch(`/api/daw/record/chunk?rec=${encodeURIComponent(rec.recId)}&seq=${chunk.seq}`,
+      { method: "POST", body: chunk.data });
+    const result = await response.json();
+    // A previous POST can land even if its response was lost. This sequence
+    // always has the same bytes and only belongs to this recording session.
+    const received = retry && result.error === `chunk ${chunk.seq} was already received.`;
+    if (!received && (!response.ok || !result.ok || result.seq !== chunk.seq)) {
+      throw new Error(result.error || `Chunk ${chunk.seq} was refused.`);
+    }
+    chunk.data = chunk.error = null;
+  } catch (error) { chunk.error = error; }
 }
 
 function flushChunk(rec) {
   if (!rec.pendingSamples) return;
   const buf = new Float32Array(rec.pendingSamples);
   let off = 0;
-  for (const p of rec.pending) { buf.set(p, off); off += p.length; }
+  for (const part of rec.pending) { buf.set(part, off); off += part.length; }
   rec.pending = []; rec.pendingSamples = 0;
-  const seq = rec.seq++;
-  rec.posts.push(
-    fetch(`/api/daw/record/chunk?rec=${encodeURIComponent(rec.recId)}&seq=${seq}`,
-      { method: "POST", body: buf.buffer })
-      .then((r) => r.json())
-      .then((r) => { if (r.error) throw new Error(`chunk ${seq}: ${r.error}`); }),
-  );
+  const chunk = { seq: rec.chunks.length, data: buf.buffer };
+  rec.chunks.push(chunk);
+  chunk.post = sendChunk(rec, chunk);
 }
 
 async function stopRecording() {
   const rec = REC.active;
-  if (!rec) return;
-  REC.active = null;
-  try { rec.node.port.onmessage = null; rec.node.disconnect(); rec.srcNode.disconnect(); } catch { /* fine */ }
-  rec.stream.getTracks().forEach((t) => t.stop());
-  try { rec.clickSrc?.stop(); } catch { /* fine */ }
-  $("recBtn").classList.remove("d-rec");
-  try {
-    flushChunk(rec);
-    status("uploading the take…");
-    await Promise.all(rec.posts);
-    if (rec.seq === 0) {
-      await api({ action: "record_stop", slug: S.slug, rec_id: rec.recId, cancel: true });
-      status("recording canceled: it never reached the count-in's end");
-      return;
-    }
-    const r = await api({ action: "record_stop", slug: S.slug, rec_id: rec.recId });
-    await refreshDoc();
-    status(`take landed: ${r.take.name} (${r.seconds}s) at sample ${r.start_sample}`
-      + (rec.offsetMs ? ` (latency −${rec.offsetMs} ms applied)` : ""));
-  } catch (err) {
-    status(`The recording did not stop: ${err.message}`);
+  if (!rec || rec.phase === "saving") return;
+  if (rec.phase === "unknown") return checkRecording(rec);
+  if (rec.phase === "starting") {
+    releaseRecording(REC, rec);
+    status("Recording canceled.");
+    return cancelMic(rec);
   }
+  const retry = rec.phase === "retry";
+  rec.phase = "saving";
+  paintRecording();
+  closeMic(rec);
+  flushChunk(rec);
+  if (!rec.chunks.length) {
+    if (rec.startedTransport && S.playing && sessionCurrent(rec.session)) stop();
+    await cancelMic(rec);
+    releaseRecording(REC, rec);
+    if (sessionCurrent(rec.session)) status("Recording canceled before the first sample.");
+    return;
+  }
+  if (sessionCurrent(rec.session)) status("Saving take…");
+  await Promise.all(rec.chunks.map(chunk => retry && chunk.error ? sendChunk(rec, chunk) : chunk.post));
+  const failed = rec.chunks.find(chunk => chunk.error);
+  if (failed) return recordingFailed(rec, failed.error, true);
+  if (!recordingTarget(rec)) return recordingFailed(rec, Error("Original recording track unavailable."), true);
+  let result;
+  try {
+    result = await api({ action: "record_stop", slug: rec.session.slug, rec_id: rec.recId });
+    if (!result.take?.id) throw new Error("Save response missing.");
+  } catch (error) { return recordingFailed(rec, error, error.rejected); }
+  releaseRecording(REC, rec);
+  try {
+    if (await refreshDoc(rec.session)) status(`Saved ${result.take.name} · ${result.seconds} s`);
+  } catch { if (sessionCurrent(rec.session)) status("Take saved. Refresh the project."); }
 }
 
 $("recBtn").addEventListener("click", () => (REC.active ? stopRecording() : startRecording()));
@@ -7415,8 +7581,6 @@ async function importAudioFile(file) {
 
 /* ── [DAWREC] WebMIDI — performed notes into the note model ───────────── */
 
-const MIDI = { access: null, notes: [], open: new Map(), on: false, previews: new Map() };
-
 async function initMidi() {
   if (MIDI.access) return true;
   if (!navigator.requestMIDIAccess) { status("WebMIDI is not available in this browser"); return false; }
@@ -7458,20 +7622,23 @@ function onMidi(e) {
   const kind = st & 0xf0;
   const sel = $("midiDev");
   if (sel.value && e.target?.id && e.target.id !== sel.value) return;
+  const key = midiAuditionKey(e, st, d1);
   if (kind === 0x90 && d2 > 0) {
-    auditionMidiNote(midiAuditionKey(e, st, d1), d1, d2);
-    if (MIDI.on && S.playing) MIDI.open.set(d1, { t: projTime(), vel: d2 });
-  } else if (kind === 0x80 || (kind === 0x90 && d2 === 0)) {
-    heldAuditions?.release(midiAuditionKey(e, st, d1));
-    const o = MIDI.open.get(d1);
-    if (o !== undefined && MIDI.on) {
-      MIDI.open.delete(d1);
-      const p = finePos(o.t);
-      const durSec = Math.max(0.05, projTime() - o.t);
-      const durTicks = Math.max(60, Math.round(durSec / p.beatSec * TPB));
+    auditionMidiNote(key, d1, d2);
+    if (!MIDI.on || !S.playing) return;
+    const time = projTime(), p = finePos(time);
+    MIDI.open.get(key)?.();
+    MIDI.open.set(key, () => {
+      MIDI.open.delete(key);
+      const duration = Math.max(0.05, projTime() - time);
       MIDI.notes.push({ bar: p.bar, beat: p.beat, tick: p.tick,
-                        dur_ticks: durTicks, pitch: d1, vel: o.vel });
-      status(`MIDI: ${MIDI.notes.length} note(s) held for the drop`);
+        dur_ticks: Math.max(60, Math.round(duration / p.beatSec * TPB)), pitch: d1, vel: d2 });
+    });
+  } else if (kind === 0x80 || (kind === 0x90 && d2 === 0)) {
+    heldAuditions?.release(key);
+    if (MIDI.on && MIDI.open.has(key)) {
+      MIDI.open.get(key)();
+      status(`${MIDI.notes.length} MIDI notes captured`);
     }
   }
 }
@@ -7479,42 +7646,68 @@ function onMidi(e) {
 $("midiDev").addEventListener("focus", initMidi);
 $("midiDev").addEventListener("change", stopHeldAuditions);
 $("midiRecBtn").addEventListener("click", async () => {
-  if (noteEditBusy()) return;
-  if (!MIDI.on) {
-    if (!(await initMidi())) return;
-    if (noteEditBusy()) return;
+  const rec = MIDI.active;
+  if (!rec) {
+    const next = reserveRecording(MIDI, S.proj?.tracks.find(t => t.id === S.trackId));
+    if (!next) return;
+    if (!(await initMidi()) || MIDI.active !== next || !recordingTarget(next)) {
+      releaseRecording(MIDI, next);
+      return;
+    }
+    next.phase = "recording";
     MIDI.on = true;
     MIDI.notes = [];
     MIDI.open.clear();
-    $("midiRecBtn").classList.add("d-rec");
-    status("MIDI rec ON: play the transport and perform; toggling off drops the notes onto the selected track. "
-      + "Note previews are AUDITION renders (a server round trip), not low-latency monitoring.");
+    paintRecording();
+    status(`Recording MIDI · ${next.name}`);
     return;
   }
-  MIDI.on = false;
-  $("midiRecBtn").classList.remove("d-rec");
-  if (!MIDI.notes.length) { status("MIDI rec off: nothing captured"); return; }
-  const t0 = performance.now();
-  const session = captureSession(), track = S.trackId;
+  if (rec.phase === "starting") {
+    releaseRecording(MIDI, rec);
+    status("MIDI recording canceled.");
+    return;
+  }
+  if (rec.phase === "saving") return;
+  if (rec.phase === "unknown") return checkRecording(rec);
+  if (noteEditBusy()) return status("Finish the current edit first.");
+  if (MIDI.on) {
+    MIDI.on = false;
+    for (const finish of MIDI.open.values()) finish();
+    if (!MIDI.notes.length) {
+      releaseRecording(MIDI, rec);
+      return status("No MIDI notes captured.");
+    }
+    rec.quantize = $("midiQuant").checked ? (S.grid || 240) : 0;
+  }
+  if (!recordingTarget(rec)) return recordingFailed(rec, Error("Original recording track unavailable."), true);
   const edit = beginEdit();
   if (!edit) return;
+  const t0 = performance.now(), { session, track } = rec;
+  rec.phase = "saving";
+  paintRecording();
   try {
-    const r = await api({ action: "record_notes", slug: session.slug, track,
-                          notes: MIDI.notes,
-                          quantize_ticks: $("midiQuant").checked ? (S.grid || 240) : 0 });
-    if (!sessionCurrent(session)) return;
-    await refreshDoc(session);
-    if (!sessionCurrent(session)) return;
+    let r;
+    try {
+      r = await api({ action: "record_notes", slug: session.slug, track,
+        notes: MIDI.notes, quantize_ticks: rec.quantize });
+      if (!Array.isArray(r.added)) throw new Error("Save response missing.");
+    } catch (error) { return recordingFailed(rec, error, error.rejected); }
+    releaseRecording(MIDI, rec);
+    if (!(await refreshDoc(session)) || !sessionCurrent(session)) return;
     renderAndSwap(t0, performance.now(), r.dirty, session);
-    status(`dropped ${r.added.length} performed note(s)${$("midiQuant").checked ? " (quantized)" : " (unquantized)"}`);
-    MIDI.notes = [];
-  } catch (err) { if (sessionCurrent(session)) status(`The played notes were not added: ${err.message}`); }
+    status(`Saved ${r.added.length} MIDI notes · ${rec.name}`);
+  } catch { if (sessionCurrent(session)) status("MIDI saved. Refresh the project."); }
   finally { finishEdit(edit); }
 });
 
 /* ───────────────────────────────────────────────────────── projects */
 
 async function loadProject(slug) {
+  if (S.recording) {
+    $("projSel").value = S.slug;
+    status("Finish recording before switching projects.");
+    return false;
+  }
   cancelNoteGesture();
   ++S.projectEpoch;
   stop();
@@ -7642,17 +7835,22 @@ async function boot() {
      * confirmation names what goes and makes you type nothing you cannot
      * read. */
     $("delProj").addEventListener("click", async () => {
-      if (!S.slug || !S.proj) return;
+      if (!S.slug || !S.proj || S.recording || S.projectChanging) return;
+      const session = captureSession();
       const notes = S.proj.tracks.reduce((a, t) => a + t.clips.reduce((b, c) => b + c.notes.length, 0), 0);
       const takes = S.proj.tracks.reduce((a, t) => a + (t.takes || []).length, 0);
       if (!(await appConfirm(`Delete "${S.proj.name}" (${S.slug})?\n\n`
         + `${S.proj.tracks.length} track(s), ${notes} note(s), ${takes} recorded take(s), `
         + `every rendered region and every bounce beside it.\n\n`
         + `This is not undoable: there is no inverse action for it.`))) return;
-      const gone = S.slug;
+      if (S.recording || S.projectChanging || !sessionCurrent(session)) return;
+      S.projectChanging = true;
+      const gone = session.slug;
       try {
         await api({ action: "delete", slug: gone });
       } catch (err) { status(`delete failed: ${err.message}`); return; }
+      finally { S.projectChanging = false; }
+      if (!sessionCurrent(session)) return;
       [...sel.options].filter((o) => o.value === gone).forEach((o) => o.remove());
       stop();
       S.slug = null; S.proj = null;
@@ -7674,7 +7872,7 @@ async function boot() {
   } catch (err) {
     status(`Could not load DAW: ${err.message}`);
     $("retryProjects").hidden = false;
-  } finally { $("newProj").disabled = false; }
+  } finally { $("newProj").disabled = S.recording; }
 }
 
 $("retryProjects").addEventListener("click", () => location.reload());
@@ -7691,7 +7889,8 @@ $("newProjectCancel").addEventListener("click", () => $("newProjectDlg").close()
 $("newProjectForm").addEventListener("submit", async e => {
   e.preventDefault();
   const name = $("newProjectName").value.trim();
-  if (!name || $("newProjectCreate").disabled) return;
+  if (!name || $("newProjectCreate").disabled || S.recording || S.projectChanging) return;
+  S.projectChanging = true;
   $("newProjectCreate").disabled = true;
   $("newProjectCancel").disabled = true;
   try {
@@ -7710,7 +7909,7 @@ $("newProjectForm").addEventListener("submit", async e => {
     $("newProjectError").textContent = err.message;
     status(`Could not finish opening the project: ${err.message}`);
     $("retryProjects").hidden = false;
-  } finally { $("newProjectCreate").disabled = false; $("newProjectCancel").disabled = false; }
+  } finally { S.projectChanging = false; $("newProjectCreate").disabled = false; $("newProjectCancel").disabled = false; }
 });
 $("newProjectDlg").addEventListener("cancel", e => { if ($("newProjectCreate").disabled) e.preventDefault(); });
 

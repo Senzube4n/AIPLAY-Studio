@@ -43,6 +43,8 @@ node --check web/daw-assistant.js || exit 1
 node --test server/daw/assistant_test.js server/daw/assistant-providers_test.js server/daw/assistant-tools_test.js server/daw/assistant-mcp_test.js server/daw/assistant-ui_test.js || exit 1
 # Held WebMIDI previews: fake audio nodes and requests only, no synth/CLI/GPU.
 node --check web/daw.js || exit 1
+node --check web/app.js || exit 1
+node --test server/daw/recording-session_test.js server/music-submission-ui_test.js || exit 1
 node --test server/daw/audition-ui_test.js || exit 1
 # Native toolbar popups: dismissal, focus, viewport bounds and cleanup.
 node --test server/daw/toolbar_test.js || exit 1
