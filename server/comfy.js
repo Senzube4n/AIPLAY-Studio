@@ -223,7 +223,11 @@ export class ComfySupervisor extends EventEmitter {
     try {
       const cacheOn = config.video?.engines?.h3?.blockCache === true;
       const d = deployStudioNodes(path.join(config.comfyDir, "custom_nodes"), undefined,
-        { want: { "comfyui-minimax-h3-blockcache-T8": cacheOn } });
+        { want: { "comfyui-minimax-h3-blockcache-T8": cacheOn,
+          /* Quick draft's nodes ride in while its adapter is on disk (config.js
+           * draftAdapterOnDisk: NVIDIA only), and Studio's copy comes out again
+           * at a start without it. Somebody else's copy is never touched. */
+          "ComfyUI-piFlow": !!config.video?.engines?.h3?.draftAdapter } });
       if (d.copied.length) console.log(`[comfy] studio nodes deployed: ${d.copied.join(", ")}`);
       if (d.removed.length) console.log(`[comfy] block cache is off: removed Studio's copy (${d.removed.join(", ")})`);
       for (const warning of d.warnings) console.warn(`[comfy] ${warning}`);

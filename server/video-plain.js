@@ -235,6 +235,18 @@ export function draftSay(eng) {
 }
 
 /**
+ * Quick draft where it COULD run and only the adapter is missing: the Models
+ * row that brings it ({needsModel, label, note}), else null. /api/status sends
+ * it per engine (`draftOffer`), and the Video screen's Draft chip opens that
+ * row. Null on AMD, Intel and the CPU: nothing to offer there.
+ */
+export function draftOffer(eng) {
+  const r = eng?.draftRecipe;
+  if (!r || eng.draftAdapter || eng.fixedSteps || !perPath(eng) || !r.row) return null;
+  return { needsModel: r.row, label: r.label, note: "Quick draft isn't installed yet. It is a 2.19 GB download on the Models screen." };
+}
+
+/**
  * speedupNeeded for every count the speed-ups cover, by path: {plain: {n:
  * row|null}, refs: {n: row|null}} for n = 1 to turboMaxSteps (above that the
  * bare model needs nothing). /api/status sends it (per engine
@@ -710,7 +722,9 @@ export function videoPlan(b = {}, { engineKey, eng = {}, h3 = null, framed = fal
       sound: !!(b.audioTrack?.name || b.song === true), loras: Array.isArray(b.loras) && b.loras.length > 0,
       tweaks: !!b.h3Tweaks });
     if (why) {
-      return { refusal: { error: why, reason: "draft" }, warnings, notes, character: engineKey === "h3" ? keepSay() : null,
+      /* The one refusal a download ends names its row (draftOffer below). */
+      const needsModel = draftOffer(eng)?.needsModel;
+      return { refusal: { error: why, reason: "draft", ...(needsModel ? { needsModel } : {}) }, warnings, notes, character: engineKey === "h3" ? keepSay() : null,
         sampler: null, songLine };
     }
     steps = eng.draftRecipe.steps;

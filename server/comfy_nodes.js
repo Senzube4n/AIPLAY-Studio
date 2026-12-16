@@ -51,6 +51,16 @@ export const STUDIO_NODES_DIR = path.join(path.dirname(fileURLToPath(import.meta
 export const ALWAYS_NODES = Object.freeze(["aiplay_h3_control"]);
 export const VENDORED_NODES = Object.freeze(["comfyui-minimax-h3-blockcache-T8"]);
 export const STUDIO_NODE_PACKS = Object.freeze([...VENDORED_NODES, ...ALWAYS_NODES]);
+/**
+ * Third-party packs with SUBFOLDERS, copied whole (syncTree below):
+ *   ComfyUI-piFlow  Lakonik (Hansheng Chen), Apache-2.0, commit 9aa641c
+ *     (2026-12-14; SOURCES.json beside it): the three nodes H3's Quick draft
+ *     runs (h3tier.js H3_DRAFT). Pure Python, no packages; ComfyUI 0.45+.
+ * Copied only while the caller wants it (server/comfy.js: the pi-H3 adapter is
+ * on disk), under its upstream folder name, so a copy ComfyUI Manager or a
+ * git clone put there is found under the same name and is never written into.
+ */
+export const TREE_NODES = Object.freeze(["ComfyUI-piFlow"]);
 /** The file that marks a vendored folder as Studio's copy. */
 export const MARKER = ".aiplay-studio-copy.json";
 
@@ -191,6 +201,104 @@ function syncVendored(dir, want, sourceDir, customNodesDir, out) {
   writeFileSync(path.join(to, MARKER), JSON.stringify({ ...markerNote(dir), createdFolder: marker ? marker.createdFolder : true, files }, null, 2));
 }
 
+/** Every shipped file under `root`, as "a/b.py" (forward slashes), sorted. */
+function shippedTree(root, rel = "") {
+  const out = [];
+  for (const name of readdirSync(path.join(root, rel)).sort()) {
+    if (name === "__pycache__" || name === MARKER) continue;
+    const r = rel ? rel + "/" + name : name;
+    if (isDir(path.join(root, r))) out.push(...shippedTree(root, r));
+    else if (SHIPPED.test(name)) out.push(r);
+  }
+  return out;
+}
+
+/** Folders left empty under `dir` (Python's __pycache__ counted as nothing), deepest first; `dir` itself stays. */
+function pruneEmpty(dir) {
+  for (const name of readdirSync(dir)) {
+    const p = path.join(dir, name);
+    if (!isDir(p)) continue;
+    if (name === "__pycache__") { for (const f of readdirSync(p)) if (f.endsWith(".pyc")) unlinkSync(p + path.sep + f); }
+    else pruneEmpty(p);
+    if (!readdirSync(p).length) rmdirSync(p);
+  }
+}
+
+/**
+ * One pack with subfolders, to what the caller asks. Simpler than
+ * syncVendored on purpose, with one rule: a folder without Studio's marker is
+ * somebody else's and is never touched. Studio's own copy (the marker lists
+ * every file and its sha256) is brought up to date while wanted, unless a
+ * listed file was changed or a file was added, and is taken out again when
+ * not wanted: the listed files still byte for byte Studio's, then the folders
+ * that leaves empty.
+ */
+function syncTree(dir, want, sourceDir, customNodesDir, out) {
+  const from = path.join(sourceDir, dir);
+  const to = path.join(customNodesDir, dir);
+  const here = isDir(to);
+  let marker = null;
+  if (here) {
+    try {
+      const m = JSON.parse(readFileSync(path.join(to, MARKER), "utf8"));
+      const ok = m && m.tree === true && m.files && typeof m.files === "object";
+      /* Relative names only, never out of the folder. */
+      if (ok) marker = Object.fromEntries(Object.entries(m.files)
+        .filter(([n, h]) => typeof h === "string" && /^[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)*$/.test(n) && !n.split("/").includes("..")));
+    } catch { /* no marker: not Studio's */ }
+    if (!marker) {
+      if (readdirSync(to).length) { out.foreign.push(dir); return; }             // somebody else's: the engine loads that one
+      marker = {};
+    }
+  }
+  if (!want) {
+    if (!here || !marker) return;
+    for (const [n, h] of Object.entries(marker)) {
+      const p = path.join(to, ...n.split("/"));
+      if (!existsSync(p) || isDir(p) || sha256(readFileSync(p)) !== h) continue;  // changed since Studio wrote it: kept
+      unlinkSync(p);
+      out.removed.push(dir + "/" + n);
+    }
+    pruneEmpty(to);
+    const left = readdirSync(to).filter((n) => n !== MARKER);
+    if (!left.length) { const m = path.join(to, MARKER); if (existsSync(m)) unlinkSync(m); rmdirSync(to); }
+    return;
+  }
+  if (!existsSync(from)) return;
+  if (here) {
+    const changed = Object.entries(marker).some(([n, h]) => {
+      const p = path.join(to, ...n.split("/"));
+      return existsSync(p) && (isDir(p) || sha256(readFileSync(p)) !== h);
+    });
+    const added = shippedTree(to).some((n) => !Object.hasOwn(marker, n));
+    if (changed || added) {
+      out.foreign.push(dir);
+      out.warnings.push("Preserved locally changed custom_nodes/" + dir + ". The engine loads it as it is.");
+      return;
+    }
+  }
+  const files = {};
+  for (const n of shippedTree(from)) {
+    const src = readFileSync(path.join(from, ...n.split("/")));
+    const dst = path.join(to, ...n.split("/"));
+    files[n] = sha256(src);
+    if (existsSync(dst) && readFileSync(dst).equals(src)) { out.kept.push(dir + "/" + n); continue; }
+    mkdirSync(path.dirname(dst), { recursive: true });
+    writeFileSync(dst, src);
+    out.copied.push(dir + "/" + n);
+  }
+  for (const [n, h] of Object.entries(marker || {})) {                           // a file this copy no longer ships
+    const p = path.join(to, ...n.split("/"));
+    if (files[n] || !existsSync(p) || isDir(p) || sha256(readFileSync(p)) !== h) continue;
+    unlinkSync(p);
+    out.removed.push(dir + "/" + n);
+  }
+  mkdirSync(to, { recursive: true });
+  writeFileSync(path.join(to, MARKER), JSON.stringify({
+    note: "Copied by AIPLAY Studio for H3 Quick draft, because the pi-H3 adapter is on disk. Studio removes its copy when the engine starts without the adapter. Delete this file to make the folder yours.",
+    tree: true, files }, null, 2));
+}
+
 /* Every deploy, counted. server/comfy.js deploys at each engine start, and a
  * start can bring the T8 node in or take Studio's copy out; art.js
  * (videoBlockCache) asks the engine for the node again once this moves. The
@@ -222,5 +330,6 @@ export function deployStudioNodes(customNodesDir, sourceDir = STUDIO_NODES_DIR, 
    * as it is, instead of Studio registering the node a second time. */
   const out = { copied, kept, removed, foreign, warnings };
   for (const dir of STUDIO_NODE_PACKS) syncVendored(dir, ALWAYS_NODES.includes(dir) || want[dir] === true, sourceDir, customNodesDir, out);
+  for (const dir of TREE_NODES) syncTree(dir, want[dir] === true, sourceDir, customNodesDir, out);
   return { copied, kept, removed, foreign, warnings, dir: customNodesDir };
 }

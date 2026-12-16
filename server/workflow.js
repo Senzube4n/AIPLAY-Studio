@@ -1984,8 +1984,8 @@ export function h3SparseFor(eng, { steps, refs = false, sparse, continuation = f
 export function h3DraftRefusal(eng, { engine = "h3", refs = false, continuation = false, control = false,
   sound = false, loras = false, tweaks = false } = {}) {
   if (engine !== "h3" || !eng?.draftRecipe) return "Quick draft runs on MiniMax H3 on an NVIDIA card only.";
-  if (!eng.draftAdapter) return "Quick draft needs the pi-H3 2-step adapter (" + eng.draftRecipe.files[0]
-    + ") in a loras folder, and the ComfyUI-piFlow nodes. Neither is on this PC.";
+  if (!eng.draftAdapter) return "Quick draft isn't installed yet: it needs the pi-H3 2-step adapter (" + eng.draftRecipe.files[0]
+    + ", 2.19 GB) in a loras folder. The Models screen downloads it.";
   if (refs) return "Quick draft cannot keep a character: it takes no reference pictures or audio. Remove them, or pick Fast.";
   if (continuation) return "Quick draft cannot continue a clip. Pick Fast.";
   if (control) return "Quick draft cannot follow a control video. Pick Fast.";

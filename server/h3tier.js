@@ -692,6 +692,9 @@ export function h3Brief(h3) {
  */
 export const H3_DRAFT = Object.freeze({
   files: Object.freeze(["pi_h3_1_5_2step_dwd_adapter_int8_convrot.safetensors"]),
+  /** The Models row that downloads it (models.js), the node pack Studio bundles
+   *  for it (comfy_nodes.js TREE_NODES) and the oldest ComfyUI that loads the pack. */
+  row: "videoH3Draft", pack: "ComfyUI-piFlow", minComfy: "0.45",
   steps: 2,
   nodes: Object.freeze({ adapter: "Load LakonLab Adapter", scheduler: "pi-Flow Scheduler", decode: "DWD Decode" }),
   adapterStrength: 1, shiftVideo: 12, shiftAudio: 3, sampler: "euler",

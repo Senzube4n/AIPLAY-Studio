@@ -1003,6 +1003,48 @@ export const CATALOG = [
     requires: h3Requires("The same H3 render, 4 steps of it."),
   },
   {
+    /* H3'S QUICK DRAFT, an optional add-on (addonFor "video"): the Video
+     * screen's Draft chip needs it, and nothing else does (h3tier.js H3_DRAFT,
+     * docs/H3_QUICK_DRAFT.md). Read off HuggingFace 2026-12-16 (Lakonik/pi-H3,
+     * revision pinned, LFS sha256 and size as listed there; the file on the
+     * lab's disk matched). NVIDIA only (the file's `nvidiaOnly`): measured on
+     * no other card. The nodes it runs on are Studio's bundled copy of
+     * ComfyUI-piFlow (Apache-2.0, server/comfy_nodes.js TREE_NODES), copied
+     * into the engine while this file is on disk. */
+    id: "videoH3Draft",
+    label: "Video clips — Quick draft for H3 (pi-H3 2-step, 2.19 GB)",
+    why: "A rough 2-step preview to check a shot before the real render: about 1.3x to 1.5x faster than Fast at 1344x768 on a 16 GB NVIDIA card, with softer edges. Never a final render. Text and first/last frame only: it takes no reference pictures, so it cannot keep a character.",
+    licence: "MiniMax H3 Community Licence (derived from H3)",
+    home: "https://huggingface.co/Lakonik/pi-H3",
+    region: {
+      excluded: ["European Union", "United Kingdom", "Republic of Korea", "United States of America"],
+      text: "Derived from MiniMax H3, so its Community Licence applies: rights only inside the Applicable Territory, which excludes the EU, the UK, the Republic of Korea and the United States of America. The download goes straight to the publisher.",
+      url: "https://huggingface.co/MiniMaxAI/MiniMax-H3/blob/main/LICENSE",
+    },
+    outputRights: {
+      class: "yours-with-conditions",
+      sellable: true,
+      quote: "MiniMax claims no rights over the Outputs you generate. You and your users are entirely responsible for the Outputs and any subsequent use thereof.",
+      clause: "MiniMax H3 Community License Agreement §VI.4 (Intellectual Property); a derivative of H3",
+      url: "https://huggingface.co/MiniMaxAI/MiniMax-H3/blob/main/LICENSE",
+      conditions: [
+        "§V.4 — the Applicable Territory excludes the EU, the UK, the Republic of Korea and the USA; a draft rendered with this adapter is an H3 output and carries the same limit.",
+      ],
+      note: "An adapter on H3's weights, not a model of its own: everything the H3 row says about outputs and territory applies unchanged.",
+    },
+    required: false,
+    addonFor: "video",
+    files: [
+      { url: `${HF}/Lakonik/pi-H3/resolve/dc5e89e06d898f014f705e6b1108fa5b25f3b396/pi_h3_1_5_2step_dwd_adapter_int8_convrot.safetensors`,
+        dest: M("loras/pi_h3_1_5_2step_dwd_adapter_int8_convrot.safetensors"),
+        bytes: 2_192_176_240,
+        sha256: "486ec7a69badeafadc12876c6a45321f83dcbfb55775dd4f222e04657a3a9a5c",
+        nvidiaOnly: true },
+    ],
+    note: "2.19 GB, one file in models/loras. NVIDIA cards only, and ComfyUI 0.45 or newer. The nodes it needs (ComfyUI-piFlow, Apache-2.0) ship with Studio and load at the next engine start, which Studio does itself before the first draft.",
+    requires: h3Requires("The same H3 checkpoint, two steps of it; the video decoder is skipped."),
+  },
+  {
     /* H3'S 8-STEP SPEED-UP, an optional add-on (addonFor "video"): the
      * Video screen's 8-step renders need it, and nothing else does.
      * Read off HuggingFace 2026-09-24 (Comfy-Org/MiniMax-H3, revision pinned,

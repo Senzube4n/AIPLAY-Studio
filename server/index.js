@@ -339,7 +339,7 @@ import {
 import { readMachine, fitFor, recommendFor, FIT_STATES, defaultFor, yue2BuildFor, yue2ComfyFitOn } from "./fit.js";
 import { h3Status, h3StartSize, H3_VAE_MEASURED } from "./h3tier.js";
 /* The Video screen's sentences and the one plan behind a render (UI_PLAN C3/E4, the H3 lab's #5-#7). */
-import { videoPlan, refsIgnored, h3NotOfferedLine, isH3Family, fastNote, personaUnknown, personaMissing, keepFast, qualityChips, speedupTable, draftSay } from "./video-plain.js";
+import { videoPlan, refsIgnored, h3NotOfferedLine, isH3Family, fastNote, personaUnknown, personaMissing, keepFast, qualityChips, speedupTable, draftSay, draftOffer } from "./video-plain.js";
 import { createPersonaStore, applyPersona, personaFits, bindPersonaForClip, stagePersonaForClip, CLIP_PERSONA_PICTURES } from "./personas.js";
 import { referenceSteps, h3DraftRefusal } from "./workflow.js";
 import { createReviewStore, reviewState, makeThumbnailer, suggestExpect } from "./review.js";
@@ -4171,6 +4171,7 @@ const server = http.createServer(async (req, res) => {
               /* Quick draft (pi-H3 2-step) where this engine can render one:
                * {label, steps, note, measured}, else null. A preview only. */
               draft: k === "h3" ? draftSay(e) : null,
+              draftOffer: k === "h3" ? draftOffer(e) : null,
             }])),
             seconds: videoEngine().seconds,
             width: videoEngine().width, height: videoEngine().height,

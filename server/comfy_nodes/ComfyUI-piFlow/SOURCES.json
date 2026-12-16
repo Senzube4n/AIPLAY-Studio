@@ -1,0 +1,10 @@
+{
+  "name": "ComfyUI-piFlow",
+  "repository": "https://github.com/Lakonik/ComfyUI-piFlow",
+  "commit": "9aa641cd0cdf6df89dea5b6fc89899c5b35f8d7a",
+  "date": "2026-12-14",
+  "licence": "Apache-2.0 (LICENSE beside this file)",
+  "copied": "Every .py file and LICENSE, unchanged. Left out: docs, workflows, tools, README, pyproject.",
+  "usedFor": "MiniMax H3 Quick draft (server/h3tier.js H3_DRAFT): Load LakonLab Adapter, pi-Flow Scheduler, DWD Decode.",
+  "needs": "ComfyUI 0.45 or newer. No extra Python packages."
+}

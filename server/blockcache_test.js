@@ -201,7 +201,8 @@ test("art.js asks the engine for the node again after every engine start, the po
 test("the engine start passes the switch, and the words say when it applies", () => {
   const comfy = read("./comfy.js");
   assert.match(comfy, /const cacheOn = config\.video\?\.engines\?\.h3\?\.blockCache === true;/);
-  assert.match(comfy, /deployStudioNodes\(path\.join\(config\.comfyDir, "custom_nodes"\), undefined,\s*\{ want: \{ "comfyui-minimax-h3-blockcache-T8": cacheOn \} \}\);/);
+  assert.match(comfy, /deployStudioNodes\(path\.join\(config\.comfyDir, "custom_nodes"\), undefined,\s*\{ want: \{ "comfyui-minimax-h3-blockcache-T8": cacheOn,/);
+  /* The Quick draft nodes ride on the same call (video-draft_test.js pins their entry). */
   /* Switched on while the engine runs: ComfyUI reads custom_nodes only as it starts. */
   assert.match(read("./art.js"), /if you switched it on while the engine was running, restart Studio to use it\./);
   const cat = read("./videolab/catalog.js");

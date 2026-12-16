@@ -21,15 +21,23 @@ sparse attention (`server/h3tier.js`, `H3_DRAFT`).
 
 ## What it needs
 
-Studio downloads none of this.
-
 1. An NVIDIA card. On AMD, Intel and the CPU the option is absent.
-2. ComfyUI 0.45 or newer with the
-   [ComfyUI-piFlow](https://github.com/Lakonik/ComfyUI-piFlow) nodes
-   (Apache-2.0) in `custom_nodes`.
-3. `pi_h3_1_5_2step_dwd_adapter_int8_convrot.safetensors` (2.19 GB) in a
-   `loras` folder; a subfolder is fine. The adapter is under the MiniMax H3
-   Community licence, like the base model.
+2. The adapter, `pi_h3_1_5_2step_dwd_adapter_int8_convrot.safetensors`
+   (2.19 GB), in a `loras` folder; a subfolder is fine. The Models screen
+   downloads it (row **Quick draft for H3**, id `videoH3Draft`), and so does a
+   click on the dimmed **Draft** chip. It is under the MiniMax H3 Community
+   licence, like the base model.
+3. ComfyUI 0.45 or newer. Studio does not update ComfyUI for this; on an older
+   one the draft is refused and says so.
+
+The nodes need no step of yours. Studio ships a copy of
+[ComfyUI-piFlow](https://github.com/Lakonik/ComfyUI-piFlow) (Apache-2.0,
+pinned in `server/comfy_nodes/ComfyUI-piFlow/SOURCES.json`) and copies it
+into the engine's `custom_nodes` at an engine start while the adapter is on
+disk. After a download with the engine running, the first draft restarts the
+engine once to load them. A `ComfyUI-piFlow` folder you installed yourself is
+never written into; the engine loads yours. Studio takes its own copy out
+again at a start without the adapter.
 
 ## What it refuses
 

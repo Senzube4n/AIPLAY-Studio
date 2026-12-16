@@ -9229,9 +9229,13 @@ function vidPaint() {
     const dq = $("vidQDraft");
     if (dq) {
       const d = cur === "h3" ? eng.draft : null;
-      dq.hidden = !d;
+      /* Not on disk yet (status draftOffer names the Models row): the chip
+       * shows dimmed, like a missing speed-up, and a click opens that row. */
+      const offer = !d && cur === "h3" ? eng.draftOffer : null;
+      dq.hidden = !d && !offer;
       if (!d || keeping) dq.setAttribute("aria-pressed", "false");
-      dq.classList.toggle("off", !!d && keeping);
+      dq.classList.toggle("off", (!!d && keeping) || !!offer);
+      if (offer) { dq.dataset.get = offer.needsModel; dq.title = offer.note; } else delete dq.dataset.get;
       const on = vidDraftOn();
       if (d) {
         dq.title = keeping ? "Draft cannot keep a character. Remove the pictures to use it." : d.note;
@@ -9480,6 +9484,7 @@ function vidDraftOn() {
 }
 if ($("vidQDraft")) $("vidQDraft").onclick = () => {
   const b = $("vidQDraft");
+  if (b.dataset.get) { offerModel({ needsModel: b.dataset.get, error: "Quick draft isn't installed yet." }); return; }
   if (b.classList.contains("off")) return;
   b.setAttribute("aria-pressed", b.getAttribute("aria-pressed") === "true" ? "false" : "true");
   vidPaint();

@@ -113,6 +113,17 @@ in the app.
                             Kingdom, Republic of Korea, United States of
                             America.
 
+    Quick draft for H3 (pi-H3 2-step, 2.19 GB)
+                            MiniMax H3 Community Licence (derived from H3)
+                            Output rights: yours, with conditions (MiniMax H3
+                            Community License Agreement §VI.4 (Intellectual
+                            Property); a derivative of H3)
+                            https://huggingface.co/MiniMaxAI/MiniMax-H3/blob/main/LICENSE
+                            ⚠ Grants rights only inside its Applicable
+                            Territory, which EXCLUDES European Union, United
+                            Kingdom, Republic of Korea, United States of
+                            America.
+
     8-step speed-up for H3 (1.96 GB)
                             MiniMax H3 Community Licence (derived from H3)
                             Output rights: yours, with conditions (MiniMax H3
@@ -787,6 +798,17 @@ BUNDLED THIRD-PARTY CODE
                            custom_nodes only when the engine starts with
                            video_settings block_cache switched on, and Studio's
                            copy is removed again when it starts with it off.
+
+    ComfyUI-piFlow         Apache-2.0, Copyright 2025 Hansheng Chen (Lakonik).
+                           Source: https://github.com/Lakonik/ComfyUI-piFlow
+                           Its Python files are shipped unmodified at commit
+                           9aa641cd0cdf6df89dea5b6fc89899c5b35f8d7a in
+                           server/comfy_nodes/ComfyUI-piFlow/ with its
+                           LICENSE (SOURCES.json beside it). Copied into
+                           ComfyUI's custom_nodes only when the engine starts
+                           with the pi-H3 Quick draft adapter on disk, and
+                           Studio's copy is removed again when it starts
+                           without it.
 
     Supra2-IMG model code  Apache-2.0, SupraLabs.
                            Source: https://huggingface.co/SupraLabs/Supra2-IMG
