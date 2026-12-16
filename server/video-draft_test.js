@@ -147,3 +147,92 @@ test("the wiring: NVIDIA only, asked by name at every door, labelled in the libr
   assert.match(app, /m\.draft \? "draft" : null,/);
   assert.match(fit, /draft: \(\(\) => \{ const b = \$\("vidQDraft"\); return b && !b\.hidden && b\.getAttribute\?\.\("aria-pressed"\) === "true"/);
 });
+
+/* ── the download (2026-12-16): the adapter's Models row, Studio's bundled nodes ── */
+const os = await import("node:os");
+const path = await import("node:path");
+const { createHash } = await import("node:crypto");
+const { CATALOG } = await import("./models.js");
+const { deployStudioNodes, TREE_NODES, MARKER, STUDIO_NODES_DIR } = await import("./comfy_nodes.js");
+const { draftOffer } = await import("./video-plain.js");
+
+test("the Models row downloads the recipe's file, pinned, NVIDIA only", () => {
+  const row = CATALOG.find((r) => r.id === H3_DRAFT.row);
+  assert.ok(row, "the recipe names a row that exists");
+  assert.equal(row.addonFor, "video", "so the downloader's ready looks for H3's add-ons again");
+  assert.equal(row.required, false);
+  const src = read("./models.js");
+  const at = src.indexOf('id: "videoH3Draft"'), block = src.slice(at, src.indexOf("\n  {\n", at));
+  assert.match(block, /Lakonik\/pi-H3\/resolve\/[0-9a-f]{40}\/pi_h3_1_5_2step_dwd_adapter_int8_convrot\.safetensors/, "a pinned revision");
+  assert.ok(block.includes(`dest: M("loras/${H3_DRAFT.files[0]}")`), "lands where draftAdapterOnDisk looks");
+  assert.match(block, /bytes: 2_192_176_240,\n\s+sha256: "486ec7a69badeafadc12876c6a45321f83dcbfb55775dd4f222e04657a3a9a5c",\n\s+nvidiaOnly: true/);
+  assert.match(row.label, /Quick draft/);
+  assert.match(row.why, /Never a final render/);
+});
+
+test("where only the adapter is missing the status offers its row; elsewhere nothing", () => {
+  const missing = engWith({ draftAdapter: null });
+  assert.deepEqual(Object.keys(draftOffer(missing)), ["needsModel", "label", "note"]);
+  assert.equal(draftOffer(missing).needsModel, "videoH3Draft");
+  assert.equal(draftOffer(engWith()), null, "on disk: nothing to offer");
+  assert.equal(draftOffer(engWith({ draftAdapter: null, draftRecipe: null })), null, "off NVIDIA the recipe is absent");
+  const plan = videoPlan({ prompt: "a paper bird", draft: true }, { engineKey: "h3", eng: missing });
+  assert.equal(plan.refusal.reason, "draft");
+  assert.equal(plan.refusal.needsModel, "videoH3Draft", "the refusal a download ends names the download");
+  assert.match(plan.refusal.error, /isn't installed yet/);
+  const index = read("./index.js"), app = read("../web/app.js");
+  assert.match(index, /draftOffer: k === "h3" \? draftOffer\(e\) : null,/);
+  assert.match(app, /const offer = !d && cur === "h3" \? eng\.draftOffer : null;/);
+  assert.match(app, /if \(b\.dataset\.get\) \{ offerModel\(\{ needsModel: b\.dataset\.get, error: "Quick draft isn't installed yet\." \}\); return; \}/);
+});
+
+test("the bundled ComfyUI-piFlow: pinned source, its licence, the three nodes", () => {
+  assert.deepEqual([...TREE_NODES], [H3_DRAFT.pack]);
+  const dir = path.join(STUDIO_NODES_DIR, H3_DRAFT.pack);
+  const src = JSON.parse(fs.readFileSync(path.join(dir, "SOURCES.json"), "utf8"));
+  assert.equal(src.repository, "https://github.com/Lakonik/ComfyUI-piFlow");
+  assert.match(src.commit, /^[0-9a-f]{40}$/);
+  assert.match(fs.readFileSync(path.join(dir, "LICENSE"), "utf8"), /Apache License\s+Version 2\.0/);
+  const init = fs.readFileSync(path.join(dir, "__init__.py"), "utf8");
+  for (const n of Object.values(H3_DRAFT.nodes)) assert.ok(init.includes(`"${n}"`) || init.includes(n), n);
+  assert.ok(fs.existsSync(path.join(dir, "modules", "architectures", "minimax_h3_dwd.py")), "subfolders ride along");
+});
+
+test("the pack is copied whole only while wanted, taken out again, and never over somebody else's", () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "aiplay-piflow-"));
+  try {
+    const cn = path.join(tmp, "custom_nodes"), to = path.join(cn, "ComfyUI-piFlow");
+    let d = deployStudioNodes(cn, undefined, { want: {} });
+    assert.equal(fs.existsSync(to), false, "not wanted: not copied");
+    d = deployStudioNodes(cn, undefined, { want: { "ComfyUI-piFlow": true } });
+    assert.ok(d.copied.includes("ComfyUI-piFlow/modules/architectures/minimax_h3_dwd.py"));
+    const marker = JSON.parse(fs.readFileSync(path.join(to, MARKER), "utf8"));
+    assert.equal(marker.tree, true);
+    const one = "modules/architectures/minimax_h3_dwd.py";
+    assert.equal(marker.files[one], createHash("sha256").update(fs.readFileSync(path.join(to, ...one.split("/")))).digest("hex"));
+    d = deployStudioNodes(cn, undefined, { want: { "ComfyUI-piFlow": true } });
+    assert.equal(d.copied.filter((n) => n.startsWith("ComfyUI-piFlow/")).length, 0, "unchanged: nothing rewritten");
+    /* A file somebody changed stays when Studio's copy comes out. */
+    fs.writeFileSync(path.join(to, "piflow_scheduler.py"), "# mine\n");
+    d = deployStudioNodes(cn, undefined, { want: { "ComfyUI-piFlow": true } });
+    assert.ok(d.foreign.includes("ComfyUI-piFlow"), "a changed copy is left as it is");
+    d = deployStudioNodes(cn, undefined, { want: {} });
+    assert.equal(fs.readFileSync(path.join(to, "piflow_scheduler.py"), "utf8"), "# mine\n");
+    assert.equal(fs.existsSync(path.join(to, "modules")), false, "the rest is gone, folders and all");
+    fs.rmSync(to, { recursive: true });
+    deployStudioNodes(cn, undefined, { want: { "ComfyUI-piFlow": true } });
+    d = deployStudioNodes(cn, undefined, { want: {} });
+    assert.equal(fs.existsSync(to), false, "an untouched copy leaves nothing behind");
+    /* A git clone or ComfyUI Manager's copy: no marker, never touched either way. */
+    fs.mkdirSync(to, { recursive: true });
+    fs.writeFileSync(path.join(to, "__init__.py"), "# theirs\n");
+    for (const want of [true, false]) {
+      d = deployStudioNodes(cn, undefined, { want: { "ComfyUI-piFlow": want } });
+      assert.deepEqual(fs.readdirSync(to), ["__init__.py"]);
+      assert.equal(fs.readFileSync(path.join(to, "__init__.py"), "utf8"), "# theirs\n");
+    }
+    const comfy = read("./comfy.js"), art = read("./art.js");
+    assert.match(comfy, /"ComfyUI-piFlow": !!config\.video\?\.engines\?\.h3\?\.draftAdapter \}/, "wanted while the adapter is on disk");
+    assert.match(art, /this\.#draftRestartEpoch !== deployEpoch\(\) && typeof this\.comfy\?\.restart === "function"/, "one fresh start loads them");
+  } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+});

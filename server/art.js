@@ -1122,10 +1122,27 @@ export class ArtRunner extends EventEmitter {
       const got = await Promise.all(Object.values(r.nodes).map((n) => engineDoor.objectInfo(n)));
       info = Object.assign({}, ...got);
     } catch { /* an engine that cannot answer has no draft */ }
-    const missing = Object.values(r.nodes).filter((n) => !info?.[n]);
+    const ask = async () => {
+      try { return Object.assign({}, ...(await Promise.all(Object.values(r.nodes).map((n) => engineDoor.objectInfo(n))))); }
+      catch { return null; }
+    };
+    let missing = Object.values(r.nodes).filter((n) => !info?.[n]);
+    /* The nodes are Studio's bundled copy (comfy_nodes.js TREE_NODES), copied in
+     * at an engine start with the adapter on disk, and ComfyUI reads
+     * custom_nodes only as it starts. An adapter downloaded while the engine
+     * ran therefore needs one fresh start, which is asked for here, once per
+     * deploy, instead of failing the first draft. */
+    if (missing.length && this.#draftRestartEpoch !== deployEpoch() && typeof this.comfy?.restart === "function") {
+      console.log("  [art] quick draft: the engine lacks its nodes; restarting it once to load them");
+      await this.comfy.restart().catch((e) => console.error(`  [art] engine restart failed: ${e.message}`));
+      this.#draftRestartEpoch = deployEpoch();
+      this.#sparseOffered = undefined;
+      info = await ask();
+      missing = Object.values(r.nodes).filter((n) => !info?.[n]);
+    }
     if (missing.length)
-      fail("Quick draft cannot run: this engine lacks the ComfyUI-piFlow nodes (" + missing.join(", ")
-        + "). They need ComfyUI 0.45 or newer.");
+      fail("Quick draft cannot run: this engine did not load the ComfyUI-piFlow nodes (" + missing.join(", ")
+        + "). They need ComfyUI " + (r.minComfy || "0.45") + " or newer; update ComfyUI, or pick Fast.");
     const spec = info[r.nodes.adapter]?.input?.required?.adapter_name;
     const listed = Array.isArray(spec?.[0]) ? spec[0] : Array.isArray(spec?.[1]?.options) ? spec[1].options : [];
     const leaf = (v) => String(v || "").split(/[\\/]/).pop().toLowerCase();
@@ -1140,6 +1157,7 @@ export class ArtRunner extends EventEmitter {
     return { adapter, sparse: Array.isArray(m) && m.includes(r.sparse.method) };
   }
   #cacheEpoch;
+  #draftRestartEpoch;
 
   /** Idempotent, lazy, and never fatal — progress is a nicety, not the work. */
   #connect() {
