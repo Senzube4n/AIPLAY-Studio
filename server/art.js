@@ -1100,6 +1100,45 @@ export class ArtRunner extends EventEmitter {
     return this.#cacheOffered;
   }
   #cacheOffered;
+
+  /**
+   * QUICK DRAFT for this job (h3tier.js H3_DRAFT): false when the job did not
+   * ask, else {adapter, sparse} for the graph. The engine is asked first: the
+   * three ComfyUI-piFlow nodes must be there and its adapter list must hold
+   * the file, named the way the engine names it (a subfolder's separator is
+   * the engine's). Where it cannot run the job FAILS with the reason; a draft
+   * never turns into another kind of render by itself. `sparse` is false
+   * where the engine has no spark-attn, and the draft then runs dense.
+   */
+  async videoDraft(job) {
+    if (job.draft !== true) return false;
+    const eng = { ...config.video, ...config.video.engines.h3 };
+    const r = eng.draftRecipe;
+    const fail = (message) => { job.preflightFailed = true; job.errorReason = "draft"; throw new Error(message); };
+    if ((job.engine || config.video.engine) !== "h3" || !r || !eng.draftAdapter)
+      fail("Quick draft cannot run: it needs MiniMax H3 on an NVIDIA card and the pi-H3 2-step adapter in a loras folder.");
+    let info = null;
+    try {
+      const got = await Promise.all(Object.values(r.nodes).map((n) => engineDoor.objectInfo(n)));
+      info = Object.assign({}, ...got);
+    } catch { /* an engine that cannot answer has no draft */ }
+    const missing = Object.values(r.nodes).filter((n) => !info?.[n]);
+    if (missing.length)
+      fail("Quick draft cannot run: this engine lacks the ComfyUI-piFlow nodes (" + missing.join(", ")
+        + "). They need ComfyUI 0.45 or newer.");
+    const spec = info[r.nodes.adapter]?.input?.required?.adapter_name;
+    const listed = Array.isArray(spec?.[0]) ? spec[0] : Array.isArray(spec?.[1]?.options) ? spec[1].options : [];
+    const leaf = (v) => String(v || "").split(/[\\/]/).pop().toLowerCase();
+    const adapter = listed.map(String).find((n) => leaf(n) === leaf(eng.draftAdapter));
+    if (!adapter) fail("Quick draft cannot run: the engine does not list the pi-H3 adapter (" + leaf(eng.draftAdapter)
+      + "). Put it in a loras folder the engine loads from.");
+    if (this.#sparseOffered === undefined) {
+      try { this.#sparseOffered = sparseMethods(await engineDoor.objectInfo("BlockSparseAttention")); }
+      catch { this.#sparseOffered = null; }
+    }
+    const m = this.#sparseOffered;
+    return { adapter, sparse: Array.isArray(m) && m.includes(r.sparse.method) };
+  }
   #cacheEpoch;
 
   /** Idempotent, lazy, and never fatal — progress is a nicety, not the work. */
@@ -1893,6 +1932,8 @@ export class ArtRunner extends EventEmitter {
               attention: job.attentionRan ?? null,
               /* Whether H3's block cache ran, and why not where it was asked for. */
               blockCache: !!job.blockCacheRan, blockCacheNote: job.blockCacheNote || null,
+              /* A quick draft (pi-H3 2-step): a preview, never a final. The library labels it. */
+              draft: !!job.draftRan,
               at: Date.now(),
             },
           });
@@ -2693,7 +2734,8 @@ export class ArtRunner extends EventEmitter {
      * the clip (clipSpeedupNeeded). The job carries the row to download
      * (`needsModel`), and its failure event and status row say so. A custom
      * workflow loads its own files and is not judged. */
-    const missing = graph ? null : clipSpeedupNeeded(job);
+    /* A quick draft loads none of the speed-ups (its adapter is checked by videoDraft below). */
+    const missing = graph || job.draft === true ? null : clipSpeedupNeeded(job);
     if (missing) {
       job.preflightFailed = true;
       job.errorReason = missing.build === 3 ? "taomate-missing" : "speedup-missing";
@@ -2757,6 +2799,8 @@ export class ArtRunner extends EventEmitter {
       sparse: await this.videoSparse(job),
       /* H3's block cache, after the engine was asked for the node (videoBlockCache). */
       blockCache: await this.videoBlockCache(job),
+      /* Quick draft, after the engine was asked for its nodes and adapter (videoDraft). */
+      draft: await this.videoDraft(job),
       // A clip under a song has that song's audio; a standalone one has nothing,
       // so H3's own audio is the only thing it could ever play.
       keepAudio: job.keepAudio ?? !job.file.startsWith("clip:"),
@@ -2774,6 +2818,7 @@ export class ArtRunner extends EventEmitter {
     /* Which sparse attention the graph really carries (node 81), for the
      * clip's metadata: sol-attn on H3's Fast setting, vsa on FastH3. */
     job.sparseRan = graph?.["81"]?.inputs?.selection || null;
+    job.draftRan = !!config.video.engines.h3?.draftRecipe && graph?.["12"]?.class_type === config.video.engines.h3.draftRecipe.nodes.decode;
     job.blockCacheRan = graph?.["82"]?.class_type === config.video.engines.h3?.blockCacheRecipe?.node;
 
     // Generous: a clip is ~25 s warm but the first one after a music render pays

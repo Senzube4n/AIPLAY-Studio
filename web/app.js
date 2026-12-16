@@ -9222,6 +9222,30 @@ function vidPaint() {
      * line can no longer promise "as sharp as the 8-step build" while it runs.
      * While a character is kept, keepFast's words, and none while Fast hides. */
     $("vidQualityNote").textContent = keeping ? ((qs.fast !== qs.standard && eng.keepFast?.note) || "") : (eng.fastNote || "");
+    /* QUICK DRAFT, the server's (status engines.h3.draft, null where it cannot
+     * run): shown only then, dimmed while a character is kept (it takes no
+     * references). Pressed, it is the lit chip, the step slider rests, and
+     * the note says in the server's words that this is not a final render. */
+    const dq = $("vidQDraft");
+    if (dq) {
+      const d = cur === "h3" ? eng.draft : null;
+      dq.hidden = !d;
+      if (!d || keeping) dq.setAttribute("aria-pressed", "false");
+      dq.classList.toggle("off", !!d && keeping);
+      const on = vidDraftOn();
+      if (d) {
+        dq.title = keeping ? "Draft cannot keep a character. Remove the pictures to use it." : d.note;
+        const small = dq.querySelector("small");
+        if (small) small.textContent = d.steps + " steps";
+      }
+      $("vidSteps").disabled = on;
+      /* The line under Render clip (web/receipt.js) reads this in place of the slider's count. */
+      if (on) $("vidSteps").dataset.receipt = "Draft · " + d.steps + " steps"; else delete $("vidSteps").dataset.receipt;
+      if (on) {
+        for (const b of qRow.querySelectorAll("[data-vq]")) b.setAttribute("aria-pressed", "false");
+        $("vidQualityNote").textContent = d.note;
+      }
+    }
   }
 
   /* Loop only makes sense with an opening picture — the trick IS reusing that
@@ -9434,6 +9458,12 @@ function vidPaint() {
   /* An estimate rises above Render clip on hover; a warning (⚠, or video
    * switched off) stays in place, .stick in styles.css. */
   $("vidEst").classList.toggle("stick", !on || /⚠/.test($("vidEst").textContent));
+  /* A quick draft: the estimate above is the step slider's, which a draft does
+   * not run, so the line says what it is instead, and stays in view. */
+  if (on && !remote && vidDraftOn()) {
+    $("vidEst").textContent = eng.draft.note + " " + frames + " frames at " + fps + " fps.";
+    $("vidEst").classList.add("stick");
+  }
 }
 
 for (const id of ["vidSecs", "vidSteps", "vidSize", "vidW", "vidH", "vidGuide", "vidPin", "vidSeed"]) $(id).oninput = vidPaint;
@@ -9442,8 +9472,24 @@ if ($("vidAttn")) {
   try { const a = localStorage.getItem("aiplayVidAttn"); if (a === "pytorch" || a === "kitchen") $("vidAttn").value = a; } catch { /* storage blocked */ }
   $("vidAttn").onchange = () => { try { localStorage.setItem("aiplayVidAttn", $("vidAttn").value); } catch { /* not kept */ } };
 }
+/* Quick draft is on while its chip is pressed. The chip is the one copy:
+ * web/vidfit.js reads the same attribute for the check it sends. */
+function vidDraftOn() {
+  const b = $("vidQDraft");
+  return !!b && !b.hidden && !b.classList.contains("off") && b.getAttribute("aria-pressed") === "true";
+}
+if ($("vidQDraft")) $("vidQDraft").onclick = () => {
+  const b = $("vidQDraft");
+  if (b.classList.contains("off")) return;
+  b.setAttribute("aria-pressed", b.getAttribute("aria-pressed") === "true" ? "false" : "true");
+  vidPaint();
+  /* The check under the form (web/vidfit.js) listens for input: ask again. */
+  $("vidSteps").dispatchEvent(new Event("input", { bubbles: true }));
+};
 for (const b of document.querySelectorAll("#vidQualityRow [data-vq]")) {
   b.onclick = () => {
+    /* Fast, Standard and Best each leave the draft. */
+    $("vidQDraft")?.setAttribute("aria-pressed", "false");
     /* A dimmed chip is an optional speed-up that is not on disk: offer it. */
     if (b.dataset.get) { vidOfferSpeedup(VID_ROW_BUILD[b.dataset.get]); return; }
     const eng = (state.video?.engines || {})[$("vidEngine").value || state.video?.engine || "h3"] || {};
@@ -10410,6 +10456,8 @@ $("vidCreate").onclick = async () => {
         // Already sitting in ComfyUI's input directory, named by the server.
         fromUpload: state.frameUploads?.vidFrom?.name,
         seconds: +$("vidSecs").value, steps: +$("vidSteps").value,
+        /* Quick draft (the Draft chip): the server plans it, or refuses it by name. */
+        draft: (() => { const q = $("vidQDraft"); return q && !q.hidden && q.getAttribute?.("aria-pressed") === "true" ? true : undefined; })(),
         width, height, keepAudio: $("vidAudio").value === "1",
         // FastH3 only: its dense attention backend. Other engines never send it.
         attention: state.video?.engines?.[state.video?.engine]?.attention ? $("vidAttn").value : undefined,
@@ -10694,6 +10742,8 @@ function clipCard(c) {
     const stem = c.name.replace(/\.(mp4|webm)$/, "");
     const badges = [
       m.engine === "ltx" ? "LTX" : m.engine === "h3" ? "H3" : m.engine === "fasth3" ? "FastH3" : null,
+      /* A quick draft says so on its card: a preview, not a final. */
+      m.draft ? "draft" : null,
       m.loop ? "loop" : null,
       m.width && m.height ? `${m.width}×${m.height}` : null,
     ].filter(Boolean);
@@ -11201,6 +11251,7 @@ $("clipGrid").addEventListener("click", async (e) => {
       if ([...$("vidSize").options].some((o) => o.value === want)) $("vidSize").value = want;
     }
     $("vidLoop").checked = !!m.loop;
+    $("vidQDraft")?.setAttribute("aria-pressed", m.draft ? "true" : "false");
     if (m.engine && m.engine !== state.video?.engine) await setVideoEngine(m.engine);
     vidPaint();
     $("vidPrompt").focus();

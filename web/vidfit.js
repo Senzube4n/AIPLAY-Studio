@@ -199,6 +199,8 @@ async function check() {
     seconds: Number($("vidSecs")?.value) || undefined,
     steps: stepRow && !stepRow.hidden ? Number($("vidSteps").value) || undefined : undefined,
     sparse: sparseToSend(),
+    /* Quick draft: the Draft chip, pressed (web/app.js vidDraftOn reads the same attribute). */
+    draft: (() => { const b = $("vidQDraft"); return b && !b.hidden && b.getAttribute?.("aria-pressed") === "true" ? true : undefined; })(),
     framed: !!($("vidFrom")?.value || $("vidTo")?.value) || undefined,
     refImages: refNames("#vidRefImgPrev [data-refname]"),
     refAudios: [...document.querySelectorAll("#vidRefAudPrev [data-refname]")]

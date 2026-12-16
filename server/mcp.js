@@ -3152,6 +3152,7 @@ export const TOOLS = [
         prompt: { type: "string", description: "What happens in the shot. Describe motion, not just a subject. May contain <Picture n> / <Audio n> tags when ref_images / ref_song are given." },
         engine: { type: "string", enum: ["h3", "ltx", "fasth3"], description: "Switch the engine before rendering. Persists, like the GUI dropdown. Omit to use whatever is selected. fasth3 always runs its trained 8 steps (quality and steps do not apply) and takes no references." },
         h3_model_build: { type: "string", enum: ["auto", "w6a8"], description: "Built-in H3 workflow only: choose the checkpoint build for this render without changing saved settings. Refused while a custom Video workflow is assigned. W6A8 requires compatible loader support and downloaded weights; checkpoint_receipts reports the actual checkpoint and any fallback." },
+        draft: { type: "boolean", description: "QUICK DRAFT (the Video screen's Draft chip): a rough 2-step preview (pi-H3) to check a shot before the real render. NEVER a final: softer than fast, and the reply's warnings say so. H3 on NVIDIA with the pi-H3 adapter and the ComfyUI-piFlow nodes installed only (studio_status: video engines.h3.draft is null elsewhere). Text and first/last frame only: refused by name with references, a persona, a soundtrack, loras, a continuation or video-to-video. It runs its own 2 steps, so `quality` and `steps` do not apply. check_only says whether it would run." },
         quality: { type: "string", enum: ["fast", "standard", "best"],
           description: "The Video screen's three chips, with the same numbers (studio_status video.h3_quality_chips). fast = 3 steps on the TaoMate build, measured as coherent and as sharp as the 8-step build at 25–40% less wall time; with sparse attention on (`sparse`, sol-attn by default) fast is " + H3_SOL_ATTN.gain + ", so no longer quite as sharp. standard = the 8-step speed-up (the 4-step build where only it is on disk). best = the bare model at 20 steps on its native schedule, over twice as long; the one A/B of it against the 8-step turbo (docs/H3_REFERENCE_BLEED.md, arm H vs C: one shot, reference path) saw no visible gain. A chip whose speed-up file is not on disk is refused with the download named (needsModel; download_model fetches it), as the page dims that chip. With references, a reference song, a persona or ref_mods the chips are Keep my character's: standard is the reference build's own count (video.h3_reference_steps) and fast that path's own. No quality: the engine's own default (video.h3_quality_steps.standard, the bare 20 where no speed-up is on disk), or with references the reference build's own count. All of it follows which files are on disk (video.h3_turbo_builds). On an AMD or Intel card, or a PC without a graphics card, there are no chips (video.h3_quality_chips is null) and quality keeps its earlier numbers: fast = video.h3_quality_steps.fast, best = 20, standard = the engine's own default. Prefer this over `steps`." },
         steps: { type: "integer", description: "Advanced override of the step count; wins over `quality`. On H3 a value at or below turboMaxSteps (12) selects the turbo LoRA and above it runs the bare model. LTX ignores it — its schedule is fixed." },
@@ -3286,7 +3287,8 @@ export const TOOLS = [
       const keeps = wantsRefs || (engine === "h3" && h3OptionalMcpBody(a, engine).keeps === true);
       const chips = h3s?.chips?.[keeps ? "keep" : "plain"] || null;
       const qs = h3s?.stepDefaults || null;
-      const steps = Number.isFinite(a.steps) ? a.steps
+      const steps = a.draft === true ? undefined
+        : Number.isFinite(a.steps) ? a.steps
         : a.quality && Number.isFinite(chips?.[a.quality]?.steps) ? chips[a.quality].steps
         : a.quality === "fast" ? (qs?.fast ?? 4)
         : a.quality === "best" ? (qs?.best ?? 20)
@@ -3308,6 +3310,8 @@ export const TOOLS = [
         attention: a.attention === "kitchen" || a.attention === "pytorch" ? a.attention : undefined,
         // H3's sparse attention on the fast setting; the route keeps only these two.
         sparse: a.sparse === "sol-attn" || a.sparse === "off" ? a.sparse : undefined,
+        /* Quick draft is a mode the route plans and refuses by name (video-plain.js videoPlan). */
+        draft: a.draft === true ? true : undefined,
         h3ModelBuild: a.h3_model_build,
         loras,
         ...h3OptionalMcpBody(a, engine),

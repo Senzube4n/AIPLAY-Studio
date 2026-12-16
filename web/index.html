@@ -1208,6 +1208,10 @@
     <div class="params" id="vidQualityRow">
       <label>quality</label>
       <span class="pv chips">
+        <!-- QUICK DRAFT (pi-H3 2-step): a mode, not a step count, so it is not a
+             data-vq chip. Shown only where the server offers it (status
+             engines.h3.draft); app.js vidPaint writes its title and count. -->
+        <button type="button" class="edtool" id="vidQDraft" hidden aria-pressed="false" title="A rough preview, not a final render">Draft<small>2 steps</small></button>
         <button type="button" class="edtool" data-vq="fast" id="vidQFast" hidden title="The 4-step turbo build">Fast<small>4 steps</small></button>
         <button type="button" class="edtool" data-vq="standard" title="The 4-step turbo build">Standard<small>4 steps</small></button>
         <button type="button" class="edtool" data-vq="best" title="The bare model at 20 steps: over twice as long as Standard">Best<small>20 steps</small></button>

@@ -1077,6 +1077,8 @@ node --test server/video-speed_test.js || exit 1
 node --test server/fresh-engine_test.js || exit 1
 node --test server/blockcache_test.js || exit 1
 node --test server/video720_test.js || exit 1
+# Quick draft (pi-H3 2-step): asked by name, refused by name, NVIDIA only, labelled as not final.
+node --test server/video-draft_test.js || exit 1
 node --test server/clip-budget_test.js || exit 1
 # Comfy API mode: the Router client, run queue, result reader, simple forms
 # (checked against the published schemas in server/router/fixtures) and the mode.

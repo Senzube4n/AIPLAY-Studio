@@ -228,8 +228,8 @@ try {
        * The option text is therefore searched in the whole file, and the class must
        * either declare it inline (0.33) or carry that compatibility input (0.36) — the
        * dotted names this graph sends ride one or the other. */
-      ok("...and the class takes the top-level codec the graph sends: inline (0.33) or as the hidden compatibility input (0.36)",
-        /DynamicCombo\.Option\(\s*"h264"/.test(sv) || /_save_video_codec_input\(\["auto", "h264", "av1"\], optional=True, hidden=True\)/.test(sv));
+      ok("...and the class takes the top-level codec the graph sends: inline (0.33) or as the hidden compatibility input (0.36; 0.49 adds prores to its list)",
+        /DynamicCombo\.Option\(\s*"h264"/.test(sv) || /_save_video_codec_input\(\["auto", "h264", "av1"(?:, "prores")?\], optional=True, hidden=True\)/.test(sv));
       ok("...and reads it as codec[\"encoding\"][\"crf\"]", /encoding\.get\("crf"\)/.test(src));
       ok("the installed _io joins nested ids with a dot", /"\."\.join\(prefix_list\)/.test(fs.readFileSync(io, "utf8")));
     } else {
