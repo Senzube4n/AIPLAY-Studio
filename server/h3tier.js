@@ -671,3 +671,34 @@ export function h3Brief(h3) {
     ramWarning: h3.ramWarning ?? null, amdNote: h3.amdNote ?? null,
   };
 }
+
+/**
+ * QUICK DRAFT: pi-H3 1.5 (Lakonik/pi-H3), a 2-step adapter over the same H3
+ * checkpoint whose last step writes pixels itself, so the video VAE decode is
+ * skipped (DWD). A rough preview for checking a shot before the real render,
+ * never a final: softer edges than Fast, and at 864x480 it invents detail.
+ *
+ * Measured 2026-12-15 on the lab's 16 GB NVIDIA card, ComfyUI 0.49.1, 5 s
+ * clips, warm: 1344x768 in 51-65 s against 78-80 s for the Fast setting;
+ * 864x480 in 24-37 s. Text and first-frame only: the adapter has no reference
+ * path, and continuations, video-to-video, a song under the clip and a
+ * person's own LoRAs were never tried with it, so those are refused.
+ *
+ * It needs the ComfyUI-piFlow nodes (Apache-2.0, ComfyUI 0.45 or newer) and
+ * the adapter file in a loras folder; Studio downloads neither. NVIDIA only
+ * (the speed rule: config.js offNvidia). The numbers are the pack's own
+ * pi-H3-1_5-DWD workflow, with spark-attn in place of its sol-attn (measured
+ * the same or faster here).
+ */
+export const H3_DRAFT = Object.freeze({
+  files: Object.freeze(["pi_h3_1_5_2step_dwd_adapter_int8_convrot.safetensors"]),
+  steps: 2,
+  nodes: Object.freeze({ adapter: "Load LakonLab Adapter", scheduler: "pi-Flow Scheduler", decode: "DWD Decode" }),
+  adapterStrength: 1, shiftVideo: 12, shiftAudio: 3, sampler: "euler",
+  minRawT: 0, maxRawT: 1, finalStepSizeScale: 0.5,
+  sparse: Object.freeze({ method: "spark-attn", keepPercent: 20, startPercent: 0, endPercent: 1, denseBlocks: "0, 1",
+    minTokens: 12288, extraTokens: 0, sinkConditioning: "exact_kv_and_rows" }),
+  label: "Draft",
+  note: "Quick draft: a rough 2-step preview to check a shot. Not a final render.",
+  measured: "about 1.3x to 1.5x faster than Fast at 1344x768 on a 16 GB NVIDIA card, softer edges",
+});

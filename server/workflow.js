@@ -1972,6 +1972,35 @@ export function h3SparseFor(eng, { steps, refs = false, sparse, continuation = f
 }
 
 /**
+ * WHY A RENDER CANNOT BE A QUICK DRAFT, in one sentence, or null when it can.
+ *
+ * Quick draft is pi-H3's 2-step adapter (h3tier.js H3_DRAFT): text and an
+ * opening or closing picture only. The adapter has no reference path, and a
+ * continuation, video-to-video, a song under the clip, a person's own LoRAs
+ * and the optional reference add-ons were never tried with it, so each is
+ * refused by name instead of rendering something else. One reader for the
+ * planner (video-plain.js videoPlan), the graph below and /api/status.
+ */
+export function h3DraftRefusal(eng, { engine = "h3", refs = false, continuation = false, control = false,
+  sound = false, loras = false, tweaks = false } = {}) {
+  if (engine !== "h3" || !eng?.draftRecipe) return "Quick draft runs on MiniMax H3 on an NVIDIA card only.";
+  if (!eng.draftAdapter) return "Quick draft needs the pi-H3 2-step adapter (" + eng.draftRecipe.files[0]
+    + ") in a loras folder, and the ComfyUI-piFlow nodes. Neither is on this PC.";
+  if (refs) return "Quick draft cannot keep a character: it takes no reference pictures or audio. Remove them, or pick Fast.";
+  if (continuation) return "Quick draft cannot continue a clip. Pick Fast.";
+  if (control) return "Quick draft cannot follow a control video. Pick Fast.";
+  if (sound) return "Quick draft cannot render on a song. Remove the song, or pick Fast.";
+  if (loras) return "Quick draft runs without your own LoRAs. Remove them, or pick Fast.";
+  if (tweaks) return "Quick draft runs without the optional H3 add-ons. Turn them off, or pick Fast.";
+  return null;
+}
+
+/** The Quick draft recipe for one render, or null (h3DraftRefusal says why). */
+export function h3DraftFor(eng, opts = {}) {
+  return opts.draft === true && !h3DraftRefusal(eng, opts) ? eng.draftRecipe : null;
+}
+
+/**
  * H3's block cache for one render (h3tier.js H3_BLOCK_CACHE), or null.
  * `blockCache` is the render's answer from art.js videoBlockCache(): true only
  * where the setting is on AND the engine has the node. Plain path only: no
@@ -2115,6 +2144,11 @@ export function videoGraphH3({ prompt, seed, seconds, width, height, steps,
                                 * and the engine has the node (art.js videoBlockCache). h3BlockCacheFor
                                 * decides whether this graph can carry it. */
                                blockCache = false,
+                               /* QUICK DRAFT (h3tier.js H3_DRAFT): true, or {adapter, sparse} from
+                                * art.js videoDraft(), which asked the engine for the nodes: `adapter`
+                                * is the file exactly as the engine lists it, `sparse` false where
+                                * the engine has no spark-attn. A draft that cannot run throws. */
+                               draft = false,
                                /* Optional community nodes. Absent/zero leaves the shipped graph identical. */
                                refMods = null, refModOptions = null, h3Tweaks = null }) {
   const v = { ...config.video, ...(config.video.engines[engine] || config.video.engines.h3), ...(models || {}) };
@@ -2300,6 +2334,52 @@ export function videoGraphH3({ prompt, seed, seconds, width, height, steps,
     Object.defineProperty(graph, "h3CheckpointChoice", { value: checkpointChoice, enumerable: false });
     return graph;
   };
+  /* QUICK DRAFT: its own small graph, and nothing of the rest. The adapter
+   * replaces the turbo LoRA, pi-Flow's scheduler the step schedule, and the
+   * adapter's last step writes the pixels, so node 12 is DWD Decode and the
+   * video VAE never decodes. The audio still goes through its VAE. No dense
+   * attention backend, bridge, block cache or person's LoRA: none was tried. */
+  if (draft) {
+    const dOpts = { engine, draft: true, refs: onRefPath, continuation: !!cont, control: !!(controlVideo && controlPatch),
+      sound: !!sound, loras: Array.isArray(loras) && loras.length > 0, tweaks: !!optional.h3Tweaks };
+    const d = h3DraftFor(v, dOpts);
+    if (!d) throw Object.assign(new Error(h3DraftRefusal(v, dOpts) || "Quick draft cannot run this clip."), { status: 400, reason: "draft" });
+    const dSparse = draft?.sparse === false ? null : d.sparse;
+    const DM = dSparse ? ["81", 0] : ["6", 0];
+    return withCheckpointReceipt({
+      ...img(firstFrame, 16),
+      ...img(lastFrame, 17),
+      1: unetNode(checkpointChoice.file),
+      18: { class_type: d.nodes.adapter, inputs: { model: ["1", 0], adapter_name: draft?.adapter || v.draftAdapter,
+        adapter_strength: d.adapterStrength } },
+      2: clipNode(v.textEncoder, "minimax"),
+      3: { class_type: "VAELoader", inputs: { vae_name: v.videoVae } },
+      4: { class_type: "VAELoader", inputs: { vae_name: v.audioVae } },
+      5: { class_type: "MiniMaxH3ImageToVideo", inputs: {
+        clip: ["2", 0], vae: ["3", 0], prompt, width: w, height: h, length,
+        ...(firstFrame ? { first_frame: ["16", 0] } : {}),
+        ...(lastFrame ? { last_frame: ["17", 0] } : {}) } },
+      6: { class_type: "MiniMaxH3SigmaShift", inputs: { model: ["18", 0], shift_video: d.shiftVideo, shift_audio: d.shiftAudio } },
+      ...(dSparse ? { 81: { class_type: "BlockSparseAttention", inputs: { model: ["6", 0],
+        selection: dSparse.method, "selection.keep_percent": dSparse.keepPercent,
+        start_percent: dSparse.startPercent, end_percent: dSparse.endPercent, dense_blocks: dSparse.denseBlocks,
+        min_tokens: dSparse.minTokens, extra_tokens: dSparse.extraTokens,
+        sink_conditioning: dSparse.sinkConditioning, verbose: false } } } : {}),
+      7: { class_type: "BasicGuider", inputs: { model: DM, conditioning: ["5", 0] } },
+      8: { class_type: d.nodes.scheduler, inputs: { model: DM, steps: d.steps, min_raw_t: d.minRawT, max_raw_t: d.maxRawT,
+        final_step_size_scale: d.finalStepSizeScale } },
+      9: { class_type: "KSamplerSelect", inputs: { sampler_name: d.sampler } },
+      10: { class_type: "RandomNoise", inputs: { noise_seed: seed } },
+      11: { class_type: "SamplerCustomAdvanced",
+        inputs: { noise: ["10", 0], guider: ["7", 0], sampler: ["9", 0], sigmas: ["8", 0], latent_image: ["5", 1] } },
+      12: { class_type: d.nodes.decode, inputs: { samples: ["11", 0] } },
+      13: { class_type: "VAEDecodeAudio", inputs: { samples: ["11", 0], vae: ["4", 0] } },
+      14: { class_type: "CreateVideo", inputs: withAudio
+        ? { images: ["12", 0], fps: v.fps, audio: ["13", 0] }
+        : { images: ["12", 0], fps: v.fps } },
+      15: { class_type: "SaveVideo", inputs: { video: ["14", 0], filename_prefix: prefix, ...saveEncode(v) } },
+    });
+  }
   const shift = h3SigmaShiftFor(v, { steps: steps ?? v.steps, refs: onRefPath });
   const sampler = h3SamplerFor(v, { steps: steps ?? v.steps, refs: onRefPath });
   const shiftV = shift.video, shiftA = shift.audio;

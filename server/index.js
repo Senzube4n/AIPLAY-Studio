@@ -339,9 +339,9 @@ import {
 import { readMachine, fitFor, recommendFor, FIT_STATES, defaultFor, yue2BuildFor, yue2ComfyFitOn } from "./fit.js";
 import { h3Status, h3StartSize, H3_VAE_MEASURED } from "./h3tier.js";
 /* The Video screen's sentences and the one plan behind a render (UI_PLAN C3/E4, the H3 lab's #5-#7). */
-import { videoPlan, refsIgnored, h3NotOfferedLine, isH3Family, fastNote, personaUnknown, personaMissing, keepFast, qualityChips, speedupTable } from "./video-plain.js";
+import { videoPlan, refsIgnored, h3NotOfferedLine, isH3Family, fastNote, personaUnknown, personaMissing, keepFast, qualityChips, speedupTable, draftSay } from "./video-plain.js";
 import { createPersonaStore, applyPersona, personaFits, bindPersonaForClip, stagePersonaForClip, CLIP_PERSONA_PICTURES } from "./personas.js";
-import { referenceSteps } from "./workflow.js";
+import { referenceSteps, h3DraftRefusal } from "./workflow.js";
 import { createReviewStore, reviewState, makeThumbnailer, suggestExpect } from "./review.js";
 import { createPromptStore } from "./prompts.js";
 import { expand, enumerate, hasWildcards, combinations, createDuplicateGuard, resolveRepeat } from "./wildcards.js";
@@ -4168,6 +4168,9 @@ const server = http.createServer(async (req, res) => {
               /* The Fast chip's note, which follows the disk and the saved
                * sparse attention (sol-attn makes Fast slightly softer). */
               fastNote: fastNote(e),
+              /* Quick draft (pi-H3 2-step) where this engine can render one:
+               * {label, steps, note, measured}, else null. A preview only. */
+              draft: k === "h3" ? draftSay(e) : null,
             }])),
             seconds: videoEngine().seconds,
             width: videoEngine().width, height: videoEngine().height,
@@ -8753,11 +8756,22 @@ const server = http.createServer(async (req, res) => {
          * below reads it instead of config.video.engine, because a substituted
          * engine that still took the other engine's frame rule and native size
          * would be worse than the refusal it replaced. */
+        /* A quick draft is the built-in H3 graph; a custom workflow would render something else under its name. */
+        if (b.draft === true && assignedTo("video"))
+          return json(res, 400, { error: "Quick draft needs the built-in H3 workflow. Unassign the custom Video workflow first. Nothing was queued.", reason: "workflow-incompatible" });
         const gate = await videoWeightsGate();
         if (gate.error) return json(res, 400, gate.error);
         const eng = gate.engine;
         try { b.loras = await checkedVideoLoras(b.loras, eng); }
         catch (err) { return json(res, 400, { error: err.message }); }
+        /* A quick draft asked for with references is refused on what was ASKED:
+         * staging below leaves out a picture that is not on disk, and the plan
+         * would then see none and render a draft the person did not describe. */
+        if (b.draft === true && ((Array.isArray(b.refImages) && b.refImages.some(Boolean))
+          || (Array.isArray(b.refAudios) && b.refAudios.some(Boolean)) || b.persona)) {
+          const why = h3DraftRefusal(videoEngine(eng), { engine: eng, refs: true });
+          return json(res, 400, { error: why, reason: "draft" });
+        }
         const prompt = String(b.prompt || "").trim();
         if (!prompt) return json(res, 400, { error: "Describe the clip first." });
         /* A SAVED CHARACTER, resolved FIRST, so the check below sees what will
@@ -9037,6 +9051,8 @@ const server = http.createServer(async (req, res) => {
              * means the saved setting. art.js videoSparse() decides with the
              * engine's answer, and the graph takes it on the Fast setting only. */
             sparse: b.sparse === "sol-attn" || b.sparse === "off" ? b.sparse : undefined,
+            /* A quick draft, only when the request named it and the plan took it. */
+            draft: plan.draft === true ? true : undefined,
             keepAudio: b.keepAudio !== false,
             // FastH3's dense attention backend; anything else means its default.
             attention: b.attention === "kitchen" || b.attention === "pytorch" ? b.attention : undefined,

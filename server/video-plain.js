@@ -49,7 +49,7 @@
  */
 import { CLOUD_CARD_PLACE, LENDING_UNTRIED } from "./cloud-switch.js";
 import { h3SizeFit, h3StartSize, H3_VRAM_OFFERED_GB, H3_RAM_FLOOR_GB, H3_SOL_ATTN, H3_MORE_MOTION } from "./h3tier.js";
-import { alignFrames, h3MatchedSteps, h3SparseFor, h3SamplerFor, h3TurboLoraFor, referenceSteps } from "./workflow.js";
+import { alignFrames, h3MatchedSteps, h3SparseFor, h3SamplerFor, h3TurboLoraFor, referenceSteps, h3DraftRefusal } from "./workflow.js";
 import { loraStepsOf } from "./config.js";
 import { bindPersonaForClip, promptNames } from "./personas.js";
 
@@ -216,7 +216,22 @@ export function qualityChips(eng) {
     : { fast: chip(Number(d.fast) || std), standard: chip(std), best };
   const keepStd = referenceSteps(eng) ?? std;
   const keep = { fast: chip(keepFast(eng)?.steps ?? keepStd, true), standard: chip(keepStd, true), best };
+  /* Quick draft is not one of these: it is a mode, not a step count, and
+   * travels on its own (draftSay below, per engine `draft` in /api/status). */
   return { plain, keep };
+}
+
+/**
+ * QUICK DRAFT AS THE PAGE AND THE TOOLS SAY IT: {label, steps, note, measured}
+ * where this engine can render one (NVIDIA, the adapter on disk), else null.
+ * /api/status sends it per engine (`draft`); the Video screen shows its chip
+ * only then. Whether the engine has the nodes is asked at render time
+ * (art.js videoDraft), which refuses by name.
+ */
+export function draftSay(eng) {
+  const r = eng?.draftRecipe;
+  if (!r || !eng.draftAdapter || eng.fixedSteps || !perPath(eng)) return null;
+  return { label: r.label, steps: r.steps, note: r.note, measured: r.measured };
 }
 
 /**
@@ -684,6 +699,24 @@ export function videoPlan(b = {}, { engineKey, eng = {}, h3 = null, framed = fal
     return characterSay({ eng, pictures, own, ownUnnamed, audios, persona, bound, steps, song, prompt, characters });
   };
 
+  /* QUICK DRAFT (h3tier.js H3_DRAFT), asked for by name (`draft: true`): the
+   * pi-H3 adapter at its own 2 steps, whatever count rode along. Refused by
+   * name where it cannot run (workflow.js h3DraftRefusal); where it runs,
+   * the reply and the page say it is a draft, every time. It needs none of
+   * the speed-up files, so the check below is skipped. */
+  const draft = b.draft === true;
+  if (draft) {
+    const why = h3DraftRefusal(eng, { engine: engineKey, refs: refsOn || !!persona, control,
+      sound: !!(b.audioTrack?.name || b.song === true), loras: Array.isArray(b.loras) && b.loras.length > 0,
+      tweaks: !!b.h3Tweaks });
+    if (why) {
+      return { refusal: { error: why, reason: "draft" }, warnings, notes, character: engineKey === "h3" ? keepSay() : null,
+        sampler: null, songLine };
+    }
+    steps = eng.draftRecipe.steps;
+    warnings.push({ id: "draft", text: eng.draftRecipe.note });
+  }
+
   /* A step count whose speed-up is not on disk: each slot falls back to
    * another build's name (which may not be on disk either), and a build run
    * at another build's step count is a different model used wrongly.
@@ -694,7 +727,7 @@ export function videoPlan(b = {}, { engineKey, eng = {}, h3 = null, framed = fal
    * blanked the Keep line and its receipt, and kept the last check's song
    * line, while the slider sat on a missing speed-up (web/vidfit.js paintKeep
    * and paintSong read them from the check). Words only, so on every card. */
-  if (engineKey === "h3") {
+  if (engineKey === "h3" && !draft) {
     const need = speedupNeeded(eng, { steps, refs: refsOn });
     if (need) {
       return { refusal: { error: need.error, reason: need.build === 3 ? "taomate-missing" : "speedup-missing",
@@ -709,7 +742,7 @@ export function videoPlan(b = {}, { engineKey, eng = {}, h3 = null, framed = fal
    * page sent the saved value with every render). */
   const sparseWant = b.sparse === "sol-attn" || b.sparse === "off" ? b.sparse : undefined;
   let sparse = null;
-  if (engineKey === "h3") {
+  if (engineKey === "h3" && !draft) {
     const cfg = h3SparseFor(eng, { steps, refs: refsOn, sparse: sparseWant, control });
     sparse = cfg ? "sol-attn" : "off";
     if (!cfg && sparseWant === "sol-attn" && (eng.sparse ?? "off") !== "sol-attn") {
@@ -748,7 +781,7 @@ export function videoPlan(b = {}, { engineKey, eng = {}, h3 = null, framed = fal
   let character = null, sampler = null;
   if (engineKey === "h3") {
     const measured = KEEP_MEASURED.steps;
-    sampler = h3SamplerFor(eng, { steps, refs: refsOn });
+    sampler = draft ? eng.draftRecipe.sampler : h3SamplerFor(eng, { steps, refs: refsOn });
     character = keepSay();
     if (bound && bound.extra > 0) {
       const total = Number.isFinite(persona.pictures) ? persona.pictures : (persona.refImages || []).filter(Boolean).length;
@@ -758,7 +791,10 @@ export function videoPlan(b = {}, { engineKey, eng = {}, h3 = null, framed = fal
         : `${persona.name}'s pictures do not ride: ${pictures} reference pictures are attached already, the most a clip takes.` });
     }
     const decoder = decoderWords(b, eng);
-    notes.push({ id: "runs", text: `Runs: ${buildWords(eng, { steps, refs: refsOn })} · ${steps} steps · ${sampler} sampler · `
+    notes.push(draft
+      ? { id: "runs", text: `Runs: the pi-H3 2-step draft adapter · ${steps} steps · ${sampler} sampler · pixels from the `
+        + `adapter's last step (no video decoder). Measured: ${eng.draftRecipe.measured}.` }
+      : { id: "runs", text: `Runs: ${buildWords(eng, { steps, refs: refsOn })} · ${steps} steps · ${sampler} sampler · `
       + `${decoder} video decoder.` });
     if (pictures > 3) {
       notes.push({ id: "pictures", text: `${pictures} reference pictures ride. The measured setup is 1–3 per character (face for `
@@ -787,5 +823,5 @@ export function videoPlan(b = {}, { engineKey, eng = {}, h3 = null, framed = fal
   }
 
   return { refusal: null, prompt, refImages: refList, width, height, seconds, steps, sparse, sampler, fit, character, songLine,
-    warnings, notes };
+    draft, warnings, notes };
 }

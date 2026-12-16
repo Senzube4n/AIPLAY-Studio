@@ -7,7 +7,7 @@ import { validModelSelection } from '../shared/model-profiles.js';
 import fs from "node:fs";
 import { autoVramFlags, vendorOf } from "./comfyargs.js";
 /* The card tiers' sizes join H3's size list (below the engines): pure data. */
-import { H3_TIERS, H3_SOL_ATTN, H3_MORE_MOTION, H3_BLOCK_CACHE } from "./h3tier.js";
+import { H3_TIERS, H3_SOL_ATTN, H3_MORE_MOTION, H3_BLOCK_CACHE, H3_DRAFT } from "./h3tier.js";
 import { LEVELS, IN_USE_KEYS, startLevel } from "./welcome/startlevel.js";
 import path from "node:path";
 import os from "node:os";
@@ -1793,6 +1793,14 @@ export const config = {
      * sets them; workflow.js h3SparseFor reads both. */
     sparseAll: false,
     solAttnTau: null,
+    /* QUICK DRAFT (h3tier.js H3_DRAFT): pi-H3 2-step, a rough preview and never
+     * a final. `draftRecipe` is the measured recipe, not a setting;
+     * `draftAdapter` is the adapter file as found in a loras folder, null where
+     * it is not on disk and null off NVIDIA (the speed rule, offNvidia above).
+     * A render asks for it by name (`draft: true`); nothing turns it on by
+     * itself. art.js videoDraft() asks the engine for the nodes first. */
+    draftRecipe: H3_DRAFT,
+    draftAdapter: draftAdapterOnDisk(),
     /* OPT-IN, EXPERIMENTAL: T8mars's MiniMax H3 Block Cache custom node
      * (h3tier.js H3_BLOCK_CACHE) on the plain path, where no sparse attention
      * runs. video_settings block_cache; art.js videoBlockCache() asks the
@@ -2255,6 +2263,14 @@ live = config;
  * file decides (turboBuilds is plainBuilds there): Keep my character runs its
  * own count (workflow.js referenceSteps), so downloading the reference row no
  * longer drops Standard to the bare 20. */
+/* The Quick draft adapter as a loras folder holds it (a bare name finds one
+ * nested path), or null: not on disk, or a card that is not NVIDIA. A
+ * declaration, so the config literal above can call it. */
+function draftAdapterOnDisk() {
+  if (OFF_NVIDIA) return null;
+  for (const name of H3_DRAFT.files) { const f = localFile("loras", name); if (f) return f.name; }
+  return null;
+}
 function resolveH3Steps(h3, { offNv = OFF_NVIDIA } = {}) {
   const stepsOnDisk = (name) => (onDisk("loras", name) ? loraStepsOf(name) : null);
   const plain8 = stepsOnDisk(h3.turboLora) === 8;
@@ -2288,6 +2304,7 @@ export function refreshH3Speedups({ rescan = true } = {}) {
   const h3 = config.video.engines.h3;
   const before = h3.stepDefaults?.standard;
   for (const [slot, names] of Object.entries(H3_LORA_SLOTS)) h3[slot] = pick("loras", ...names);
+  h3.draftAdapter = draftAdapterOnDisk();
   const standard = resolveH3Steps(h3);
   if (h3.steps === before) h3.steps = standard;
   return h3.turboBuilds;
@@ -2362,7 +2379,7 @@ config.video.engines.fasth3 = {
   sparseAttention: { method: "vsa", keepPercent: 10, startPercent: 0.2, endPercent: 1,
     minTokens: 12288, extraTokens: 256, sinkConditioning: "exact_kv_and_rows" },
   /* H3's sol-attn switch is H3's: FastH3 always runs its own VSA above. */
-  sparse: null, solAttn: null,
+  sparse: null, solAttn: null, draftRecipe: null, draftAdapter: null,
   /* FastH3 always runs BlockSparseAttention (VSA), which the block cache refuses. */
   blockCache: false, blockCacheRecipe: null,
   /* NOT IN THE MAIN ENGINE LIST (the H3 lab, 2026-09-24): slower than the Fast
