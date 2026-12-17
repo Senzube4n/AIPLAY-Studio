@@ -23,12 +23,23 @@
  * real-audio tokenizer, or refuses in one sentence naming that download
  * (server/index.js, `if (meta && !meta.codes)`). Every other feature runs on
  * the clean tag.
+ *
+ * TWO PINS, BY CARD (2026-12-17). An NVIDIA engine gets v0.49.1: Quick draft's
+ * pi-Flow nodes need ComfyUI 0.45 or newer, and 0.49.1 is the release the rig
+ * moved to on 2026-12-15 (an H3 clip, a Quick draft, a YuE2 song and a cover
+ * rendered there, and on 2026-12-17 a fresh engine from this installer
+ * rendered a picture, an H3 clip, a Quick draft and a YuE2 song). AMD, Intel, CPU and Apple engines stay on v0.36.0: nobody here has run
+ * those backends on a newer ComfyUI, and their owners' tests set that pin.
  */
 import os from "node:os";
 import path from "node:path";
 
-/** The ComfyUI release a fresh engine gets. Tag ee71d5c, 2026-09-15. */
+/** The ComfyUI release a fresh engine gets on every backend but NVIDIA. Tag ee71d5c, 2026-09-15. */
 export const COMFY_TAG = "v0.36.0";
+/** The ComfyUI release a fresh NVIDIA engine gets. */
+export const COMFY_TAG_NVIDIA = "v0.49.1";
+/** The pin for one backend ("nvidia", "amd", "intel", "cpu"); anything unknown gets the conservative pin. */
+export const comfyTagFor = (backend) => String(backend || "").toLowerCase() === "nvidia" ? COMFY_TAG_NVIDIA : COMFY_TAG;
 /** Qwen Image 2.1's native nodes first ship here. Used only by its isolated repair. */
 export const QWEN_COMFY_TAG = "v0.37.0";
 /** Comfy-Org is the repository's current home; comfyanonymous/ComfyUI redirects to it. */
@@ -43,14 +54,19 @@ export const comfyArchiveUrl = (tag = COMFY_TAG) =>
  * engine on the pin, and for any ComfyUI Studio did not install, which is the
  * person's own and never judged here. A completed, verified Qwen repair uses
  * its separate pin; an arbitrary engine on that tag still gets the warning.
- * `marker` is the .aiplay-engine.json.
+ * `marker` is the .aiplay-engine.json, and its backend chooses the pin. An
+ * NVIDIA engine still on the earlier pin is not a fault: it gets one plain
+ * sentence about what the newer engine adds, never the "suspect this" warning.
  */
-export function comfyPinNote(marker, tag = COMFY_TAG) {
+export function comfyPinNote(marker, tag = comfyTagFor(marker?.backend)) {
   if (!marker || marker.complete !== true) return null;
   const have = marker.comfy || "the main branch";
   if (have === tag) return null;
   const qwenNodes = ["TextEncodeQwenImage21", "QwenImage21Cache"];
-  if (tag === COMFY_TAG && have === QWEN_COMFY_TAG && marker.stageOnly === true
+  if (tag === COMFY_TAG_NVIDIA && have === COMFY_TAG) {
+    return `Studio's own ComfyUI is ${have}. It keeps working; Quick draft for H3 needs ${tag}, which Studio's ComfyUI update installs beside this engine.`;
+  }
+  if ((tag === COMFY_TAG || tag === COMFY_TAG_NVIDIA) && have === QWEN_COMFY_TAG && marker.stageOnly === true
     && marker.studio?.ok === true && marker.metadata?.stageOnly === true
     && marker.metadata?.comfy === QWEN_COMFY_TAG && marker.metadata?.studio?.ok === true
     && Array.isArray(marker.qwenNodes) && Array.isArray(marker.metadata.qwenNodes)

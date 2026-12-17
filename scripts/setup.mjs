@@ -30,7 +30,7 @@ import { createInterface } from "node:readline/promises";
 import { stdin, stdout } from "node:process";
 import { homedir } from "node:os";
 import path from "node:path";
-import { COMFY_TAG, comfyPinNote } from "../server/setup/pins.js";
+import { comfyTagFor, comfyPinNote } from "../server/setup/pins.js";
 import { desktopInstalls, discoverComfyInstalls, normalizeComfyRig, sameComfyPath, validateComfyInstall } from "../server/setup/comfy-installs.js";
 
 const run = promisify(execFile);
@@ -309,7 +309,7 @@ async function finalize(rig, cur, { announce }) {
     modelsDir: next.modelsDir || null, notes,
     mismatch: mismatch(next.gpu, next.torchBackend ? { backend: next.torchBackend, version: next.torchVersion } : null, next.engineInstall?.backend),
     engineInstall: next.engineInstall || null,
-    comfyPin: engineMark?.complete ? { pinned: COMFY_TAG, installed: engineMark.comfy || null } : null,
+    comfyPin: engineMark?.complete ? { pinned: comfyTagFor(engineMark.backend), installed: engineMark.comfy || null } : null,
   };
   return 0;
 }
