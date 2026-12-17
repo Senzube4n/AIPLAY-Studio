@@ -180,8 +180,8 @@ You want `v20` or higher. Anything older and Studio will not start.
 
 **Easiest: let the launcher do it.** Start `AIPLAY Studio.exe`. If it finds no
 ComfyUI it asks *What should Studio run on?* (NVIDIA / AMD / Intel Arc / CPU
-only) and installs its own ComfyUI (v0.36.0, the version this Studio is tested
-with) with the right PyTorch into `%USERPROFILE%\.aiplay-studio\engine`, plus
+only) and installs its own ComfyUI (v0.49.1 for NVIDIA, v0.36.0 for AMD, Intel and CPU:
+the versions this Studio is tested with) with the right PyTorch into `%USERPROFILE%\.aiplay-studio\engine`, plus
 the Python packages Studio itself uses there (OpenCV, librosa and soundfile,
 about 0.3 GB, and SciPy, which ComfyUI brings; if only those fail, the engine
 is kept and the launcher's "Studio's own packages" row has **Try again**;
@@ -210,7 +210,8 @@ engine is retained, and failed activation restores it. Progress survives a page
 reload; an interrupted repair offers **Try again**, reusing a finished candidate
 instead of downloading it again. Active or queued renders block switching.
 
-The default fresh-engine pin above remains v0.36.0; Qwen has its own compatible
+The fresh-engine pins above are unchanged by this repair (v0.49.1 for NVIDIA,
+which already has the Qwen nodes; v0.36.0 elsewhere); Qwen has its own compatible
 pin. Missing model files are still handled in Models. This repair checks engine
 support, not whether a particular Qwen render fits the graphics card. User custom
 nodes are kept in their original engine rather than copied into the clean

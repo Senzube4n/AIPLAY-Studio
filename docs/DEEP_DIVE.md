@@ -48,7 +48,7 @@ registry entry), and an existing ComfyUI is never modified:
 1. a standalone Python (via [uv](https://github.com/astral-sh/uv), pinned and
    checked against its published SHA-256, kept in `.aiplay-studio\tools\uv`;
    so no system Python is needed);
-2. ComfyUI **v0.36.0**, the version this Studio is tested with
+2. ComfyUI **v0.49.1** for NVIDIA and **v0.36.0** for AMD, Intel and CPU, the versions this Studio is tested with
    (`server/setup/pins.js`); a newer upstream release is not taken until that
    pin changes;
 3. PyTorch for your choice, using **the exact command in that ComfyUI's own

@@ -11,7 +11,7 @@ import { fileURLToPath } from "node:url";
 import { createHash } from "node:crypto";
 import net from "node:net";
 import { buildLaunchArgs } from "./comfyargs.js";
-import { COMFY_TAG, comfyArchiveUrl, comfyPinNote, UV_VERSION, uvPin, keptUvPath, UV_PYTHON_INSTALL_ARGS, UV_PRIVATE_ENV } from "./setup/pins.js";
+import { COMFY_TAG, COMFY_TAG_NVIDIA, comfyTagFor, comfyArchiveUrl, comfyPinNote, UV_VERSION, uvPin, keptUvPath, UV_PYTHON_INSTALL_ARGS, UV_PRIVATE_ENV } from "./setup/pins.js";
 import { ensureUv } from "./setup/uv.js";
 import {
   STUDIO_PACKAGES, STUDIO_MODULES, constraintsText, MODULES_PROBE, VERSIONS_PROBE, LEFTOVERS_PROBE, studioWarning,
@@ -88,9 +88,27 @@ const src = readFileSync(SCRIPT, "utf8");
 const full = plan("nvidia", "NVIDIA GeForce RTX 4070 Ti SUPER");
 ok("the steps put Studio's own packages after ComfyUI's requirements and before verify",
   full.steps?.join(",") === "space,uv,comfy,python,torch,deps,studio,verify,test,save", JSON.stringify(full.steps));
-ok("ComfyUI is the pinned tag, from the constant, as a tag archive",
-  full.comfy?.tag === COMFY_TAG && COMFY_TAG === "v0.36.0" && full.comfy.url === comfyArchiveUrl(COMFY_TAG)
-    && /\/archive\/refs\/tags\/v0\.36\.0\.tar\.gz$/.test(full.comfy.url), JSON.stringify(full.comfy));
+ok("an NVIDIA engine takes PyTorch from the CUDA index alone, so PyPI's newer CPU build can never win",
+  full.args?.includes("--index-url") && !full.args.includes("--extra-index-url")
+    && full.args.some((a) => /^https:\/\/download\.pytorch\.org\/whl\/cu\d+$/.test(a))
+    && !/--extra-index-url/.test(plan("nvidia", "NVIDIA GeForce GTX 1080").cmd || ""), JSON.stringify(full.args));
+ok("an NVIDIA engine gets the NVIDIA pin, from the constant, as a tag archive",
+  full.comfy?.tag === COMFY_TAG_NVIDIA && COMFY_TAG_NVIDIA === "v0.49.1" && full.comfy.url === comfyArchiveUrl(COMFY_TAG_NVIDIA)
+    && /\/archive\/refs\/tags\/v0\.49\.1\.tar\.gz$/.test(full.comfy.url), JSON.stringify(full.comfy));
+for (const backend of ["amd", "intel", "cpu"]) {
+  const other = plan(backend, "Test card");
+  ok(`a ${backend} engine keeps the earlier pin`,
+    other.comfy?.tag === COMFY_TAG && COMFY_TAG === "v0.36.0" && comfyTagFor(backend) === COMFY_TAG
+      && /\/archive\/refs\/tags\/v0\.36\.0\.tar\.gz$/.test(other.comfy.url), JSON.stringify(other.comfy));
+}
+ok("the pin follows the marker's backend, and an unknown backend gets the conservative pin",
+  comfyTagFor("NVIDIA") === COMFY_TAG_NVIDIA && comfyTagFor(undefined) === COMFY_TAG && comfyTagFor("apple") === COMFY_TAG
+    && comfyPinNote({ complete: true, backend: "nvidia", comfy: COMFY_TAG_NVIDIA }) === null
+    && comfyPinNote({ complete: true, backend: "amd", comfy: COMFY_TAG }) === null
+    && /tested with v0\.36\.0/.test(comfyPinNote({ complete: true, backend: "amd", comfy: COMFY_TAG_NVIDIA }) || ""));
+ok("an NVIDIA engine on the earlier pin is told what the newer engine adds, without the warning",
+  /keeps working; Quick draft for H3 needs v0\.49\.1/.test(comfyPinNote({ complete: true, backend: "nvidia", comfy: COMFY_TAG }) || "")
+    && !/suspect/.test(comfyPinNote({ complete: true, backend: "nvidia", comfy: COMFY_TAG }) || ""));
 ok("...and the installer never asks for ComfyUI's latest release or the main branch",
   !/releases\/latest/.test(src) && !/refs\/heads\/master/.test(src));
 ok("the packages are OpenCV (headless), librosa, soundfile and SciPy (librosa imports lazily, so SciPy is checked by name)",
@@ -255,8 +273,8 @@ ok("setup.mjs reads the engine folder's own marker for it", /comfyPinNote\(engin
   const r = spawnSync(process.execPath, [path.join(ROOT, "scripts", "setup.mjs"), "--json"], { encoding: "utf8", env: { ...env, AIPLAY_APPDATA: data, AIPLAY_RIG: "" }, timeout: 30_000 });
   const report = JSON.parse(r.stdout.trim().split(/\r?\n/).pop() || "{}");
   ok("setup.mjs --json warns about a Studio-owned engine on another ComfyUI, and reports both tags",
-    report.ok && report.notes.some((n) => /is v0\.35\.0, but this version of Studio is tested with v0\.36\.0/.test(n))
-      && report.comfyPin?.pinned === "v0.36.0" && report.comfyPin?.installed === "v0.35.0", r.stdout.slice(-600));
+    report.ok && report.notes.some((n) => /is v0\.35\.0, but this version of Studio is tested with v0\.49\.1/.test(n))
+      && report.comfyPin?.pinned === "v0.49.1" && report.comfyPin?.installed === "v0.35.0", r.stdout.slice(-600));
 }
 
 console.log("\nTHE KEPT UV (S4)");

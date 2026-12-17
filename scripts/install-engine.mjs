@@ -9,7 +9,7 @@
  * and only into a folder Studio owns:
  *
  *   <app data>\engine\            (or AIPLAY_ENGINE_DIR)
- *     ComfyUI\                    ComfyUI at COMFY_TAG (server/setup/pins.js)
+ *     ComfyUI\                    ComfyUI at the backend's pin (server/setup/pins.js)
  *     venv\                       its python environment
  *     python\                     the python that venv was made from
  *     studio-constraints.txt      every package's version (pip freeze) when Studio's went in
@@ -75,7 +75,7 @@ import { homedir } from "node:os";
 import path from "node:path";
 import { Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
-import { COMFY_TAG, QWEN_COMFY_TAG, comfyArchiveUrl, keptUvPath, UV_PYTHON_INSTALL_ARGS, UV_PRIVATE_ENV } from "../server/setup/pins.js";
+import { comfyTagFor, QWEN_COMFY_TAG, comfyArchiveUrl, keptUvPath, UV_PYTHON_INSTALL_ARGS, UV_PRIVATE_ENV } from "../server/setup/pins.js";
 import { ensureUv } from "../server/setup/uv.js";
 import {
   STUDIO_PACKAGES, STUDIO_MODULES, MODULES_PROBE, LEFTOVERS_PROBE, probeLine, missingModules, studioWarning, addStudioPackages,
@@ -90,7 +90,7 @@ const QWEN_COMPATIBLE = process.argv.includes("--qwen-compatible");
 const STAGE_ONLY = process.argv.includes("--stage-only");
 const HAS_COMFY_TAG = process.argv.some(arg => arg === "--comfy-tag" || arg.startsWith("--comfy-tag="));
 const UPDATE_TAG = HAS_COMFY_TAG ? arg("comfy-tag") : null;
-const SELECTED_TAG = HAS_COMFY_TAG ? UPDATE_TAG : QWEN_COMPATIBLE ? QWEN_COMFY_TAG : COMFY_TAG;
+const SELECTED_TAG = HAS_COMFY_TAG ? UPDATE_TAG : QWEN_COMPATIBLE ? QWEN_COMFY_TAG : comfyTagFor(BACKEND);
 const QWEN_NODES = ["TextEncodeQwenImage21", "QwenImage21Cache"];
 const APPDATA = process.env.AIPLAY_APPDATA || path.join(homedir(), ".aiplay-studio");
 const ROOT = path.resolve(process.env.AIPLAY_ENGINE_DIR || path.join(APPDATA, "engine"));
@@ -133,8 +133,8 @@ function step(id) {
 /* ── the commands ComfyUI's README gives, with today's text as the fallback ── */
 
 const FALLBACK = {
-  nvidia: "pip install torch torchvision torchaudio --extra-index-url https://download.pytorch.org/whl/cu130",
-  nvidiaOld: "pip install torch torchvision torchaudio --extra-index-url https://download.pytorch.org/whl/cu126",
+  nvidia: "pip install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cu130",
+  nvidiaOld: "pip install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cu126",
   amdWin: 'pip install --index-url https://stable.repo.amd.com/rocm/whl-next/ "torch[device-all]==2.13.0+rocm10.0.0" "torchvision[device-all]==0.28.0+rocm10.0.0" "torchaudio==2.11.0.2+rocm10.0.0"',
   amdLinux: "pip install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/rocm7.2",
   intel: "pip install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/xpu",
@@ -175,12 +175,23 @@ function pipArgs(cmd) {
   return (cmd.replace(/^pip install\s+/, "").match(/"[^"]*"|\S+/g) || []).map((t) => t.replace(/^"|"$/g, ""));
 }
 
+/** NVIDIA: PyTorch's CUDA index as THE index, never an extra one. ComfyUI's
+ *  own line says `--extra-index-url …/whl/cu130`, which lets pip choose between
+ *  that index and PyPI by version number alone. On 2026-12-17 PyPI carried torch
+ *  2.15.0 (CPU-only on Windows) while cu130 stopped at 2.14.1, so a fresh NVIDIA
+ *  engine got a PyTorch that cannot see the card and the install failed at
+ *  "verify". The CUDA index also serves PyTorch's dependencies, as the AMD and
+ *  Intel lines (which already say --index-url) rely on. */
+function onlyTorchIndex(cmd) {
+  return cmd.replace(/--extra-index-url(\s+https:\/\/download\.pytorch\.org\/whl\/cu\d+)/, "--index-url$1");
+}
+
 const OLD_NVIDIA = /\b(gtx\s*(9\d\d|10\d\d)|titan\s*(x|xp)\b|quadro\s*[pkm]\d|tesla\s*[pkm]\d)/i;
 
 function torchCommand(readme) {
   if (BACKEND === "nvidia") {
     if (OLD_NVIDIA.test(GPU_NAME)) return { cmd: FALLBACK.nvidiaOld, python: "3.12", why: "older NVIDIA card: CUDA 12.6 build" };
-    return { cmd: readmeCommand(readme, /NVIDIA/i) || FALLBACK.nvidia, python: "3.13" };
+    return { cmd: onlyTorchIndex(readmeCommand(readme, /NVIDIA/i) || FALLBACK.nvidia), python: "3.13" };
   }
   if (BACKEND === "amd") {
     if (!WIN) return { cmd: readmeCommand(readme, /AMD GPUs \(Linux\)/i) || FALLBACK.amdLinux, python: "3.13" };
@@ -399,7 +410,10 @@ async function install() {
   await rename(path.join(unpack, top), path.join(ROOT, "ComfyUI"));
   const comfyDir = path.join(ROOT, "ComfyUI");
   if (!existsSync(path.join(comfyDir, "main.py"))) throw new Error("The ComfyUI download has no main.py.");
-  const readme = await readFile(path.join(comfyDir, "README.md"), "utf-8").catch(() => "");
+  /* ComfyUI 0.49 moved the per-card PyTorch commands out of the README into
+   * docs/installation.md; an older tag has no such file, so both are read. */
+  const readme = (await readFile(path.join(comfyDir, "README.md"), "utf-8").catch(() => ""))
+    + "\n" + (await readFile(path.join(comfyDir, "docs", "installation.md"), "utf-8").catch(() => ""));
   const plan = torchCommand(readme);
 
   step("python");

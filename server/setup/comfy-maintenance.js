@@ -5,7 +5,7 @@ import { createHash } from "node:crypto";
 import path from "node:path";
 import { STUDIO_NODES_DIR, STUDIO_NODE_PACKS, SHIPPED_NODE_FILE, MARKER as STUDIO_COPY_MARKER } from "../comfy_nodes.js";
 import { createComfyReleaseChecker, compareComfyVersions } from "../comfy-updates.js";
-import { COMFY_TAG } from "./pins.js";
+import { comfyTagFor } from "./pins.js";
 import { samePath, venvPython } from "./engine-packages.js";
 import { createComfyEngineRunner, COMFY_SETUP_ID } from "./comfy-engine.js";
 import { createComfyActivation } from "./qwen-activation.js";
@@ -163,7 +163,7 @@ export function createComfyMaintenance({ config, engine, supervisor, busy = asyn
     const wait = rendering ? typeof rendering === "string" ? rendering : "Wait for the current work to finish." : null;
     const active = job?.state === "running" || restoring;
     const updateAvailable = release?.ok === true && order === -1;
-    return { ok: true, installed, tested: COMFY_TAG, latest: release?.latest || null, checkedAt: release?.checkedAt ?? null,
+    return { ok: true, installed, tested: comfyTagFor(eligibility.marker?.backend), latest: release?.latest || null, checkedAt: release?.checkedAt ?? null,
       checking: checking > 0, checkOk: release?.ok === true, error: release?.error || null,
       restoring,
       checkUpdatesOnStart: config.comfy.checkUpdatesOnStart !== false,

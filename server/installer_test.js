@@ -141,7 +141,7 @@ test("a failed engine install says what S4 now does: the half-built engine goes,
   const deep = src("../docs/DEEP_DIVE.md");
   assert.doesNotMatch(deep, /the latest ComfyUI release/);
   assert.doesNotMatch(deep, /the partial install and its download cache are deleted/);
-  assert.match(deep, /ComfyUI \*\*v0\.36\.0\*\*/);
+  assert.match(deep, /ComfyUI \*\*v0\.49\.1\*\* for NVIDIA and \*\*v0\.36\.0\*\* for AMD, Intel and CPU/);
   assert.match(deep, /half-built engine folder is deleted and its download\s+cache is kept/);
 });
 
